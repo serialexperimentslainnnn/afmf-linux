@@ -4,7 +4,7 @@
 #include "swapchain_internal.h"
 
 /* Returns this present's ordinal, which the work thread's governor paces on. */
-uint64_t afmf_sc_update_cadence(struct afmf_device *dev, struct afmf_swapchain *sc)
+uint64_t afmf_sc_update_cadence(struct afmf_device* dev, struct afmf_swapchain* sc)
 {
     struct timespec now;
     bool have_now = clock_gettime(CLOCK_MONOTONIC, &now) == 0;
@@ -12,8 +12,10 @@ uint64_t afmf_sc_update_cadence(struct afmf_device *dev, struct afmf_swapchain *
     pthread_mutex_lock(&dev->lock);
     /* Cadence is measured between consecutive present calls on the CPU side: enough to size the
      * pacing work, not a measurement of when the frame reached the display. */
-    if (have_now) {
-        if (sc->present_count > 0) {
+    if (have_now)
+    {
+        if (sc->present_count > 0)
+        {
             double dt = elapsed_ms(&sc->last_present, &now);
             sc->frame_time_ms_accum += dt;
             sc->frame_time_samples++;
@@ -21,7 +23,8 @@ uint64_t afmf_sc_update_cadence(struct afmf_device *dev, struct afmf_swapchain *
              * steady enough not to jitter the hold with every frame. Ignores loading pauses,
              * and a single hitch moves it by at most a factor of two: a 100 ms frame in a
              * 6 ms cadence must not turn the next holds into 20 ms ones and trip the fps floor. */
-            if (dt < 250.0) {
+            if (dt < 250.0)
+            {
                 pthread_mutex_lock(&sc->job_lock); /* the work thread reads it for the governor and the pacing */
                 if (sc->frame_ms_ema > 0.0 && dt > 2.0 * sc->frame_ms_ema)
                     dt = 2.0 * sc->frame_ms_ema;
@@ -32,7 +35,8 @@ uint64_t afmf_sc_update_cadence(struct afmf_device *dev, struct afmf_swapchain *
         sc->last_present = now;
     }
     sc->present_count++;
-    if (sc->frame_time_samples == AFMF_STATS_INTERVAL) {
+    if (sc->frame_time_samples == AFMF_STATS_INTERVAL)
+    {
         double n = (double)sc->frame_time_samples;
         double frame_ms = sc->frame_time_ms_accum / n;
         /* Where the application's thread waits (the hook: with AFMF_PROFILE this is the number
@@ -70,23 +74,34 @@ uint64_t afmf_sc_update_cadence(struct afmf_device *dev, struct afmf_swapchain *
 
 /* Whether this present gets a companion, after the governor has looked at how late the last
  * generated frame was ready and at the real frame rate. Called with job_lock held. */
-bool afmf_sc_governor_allows(struct afmf_swapchain *sc, double last_delay_ms, uint64_t ordinal)
+bool afmf_sc_governor_allows(struct afmf_swapchain* sc, double last_delay_ms, uint64_t ordinal)
 {
-    const struct afmf_config *cfg = afmf_config_get();
+    const struct afmf_config* cfg = afmf_config_get();
     double frame_ms = sc->frame_ms_ema;
-    if (cfg->min_fps > 0 && frame_ms > 0.0) {
+    if (cfg->min_fps > 0 && frame_ms > 0.0)
+    {
         /* Two thresholds, or a game sitting on the floor turns generation on and off with every
          * frame: doubling lightens the GPU, the rate rises, the floor clears, the companions
          * come back and it drops again. Generation returns once the rate is a tenth above the
          * floor, and the governor's streaks restart: what they counted is from before it. */
         double floor_ms = 1e3 / cfg->min_fps;
         if (!sc->under_floor && frame_ms > floor_ms)
+        {
             sc->under_floor = true;
-        else if (sc->under_floor && frame_ms < 0.9 * floor_ms) {
+            AFMF_INFO("swapchain %p: below the %u fps floor (%.1f ms between presents): "
+                      "companions off until it clears",
+                      (void *)sc->handle, cfg->min_fps, frame_ms);
+        }
+        else if (sc->under_floor && frame_ms < 0.9 * floor_ms)
+        {
             sc->under_floor = false;
             sc->late_streak = sc->early_streak = 0;
+            AFMF_INFO("swapchain %p: real frame rate cleared the floor (%.1f ms between presents): "
+                      "companions back",
+                      (void *)sc->handle, frame_ms);
         }
-        if (sc->under_floor) {
+        if (sc->under_floor)
+        {
             sc->reduced_frames++;
             return false;
         }
@@ -96,35 +111,43 @@ bool afmf_sc_governor_allows(struct afmf_swapchain *sc, double last_delay_ms, ui
 
     double ratio = last_delay_ms / frame_ms;
     uint32_t before = sc->governor_step;
-    if (ratio > AFMF_GOVERNOR_LATE) {
+    if (ratio > AFMF_GOVERNOR_LATE)
+    {
         sc->early_streak = 0;
-        if (++sc->late_streak >= AFMF_GOVERNOR_LATE_FRAMES && sc->governor_step < AFMF_GOVERNOR_STEPS) {
+        if (++sc->late_streak >= AFMF_GOVERNOR_LATE_FRAMES && sc->governor_step < AFMF_GOVERNOR_STEPS)
+        {
             sc->governor_step++;
             sc->late_streak = 0;
         }
-    } else if (ratio < AFMF_GOVERNOR_EARLY) {
+    }
+    else if (ratio < AFMF_GOVERNOR_EARLY)
+    {
         sc->late_streak = 0;
-        if (++sc->early_streak >= AFMF_GOVERNOR_EARLY_FRAMES && sc->governor_step > 0) {
+        if (++sc->early_streak >= AFMF_GOVERNOR_EARLY_FRAMES && sc->governor_step > 0)
+        {
             sc->governor_step--;
             sc->early_streak = 0;
         }
     }
-    if (sc->governor_step != before) {
+    if (sc->governor_step != before)
+    {
         if (sc->fg != NULL)
-            afmf_framegen_set_levels(sc->fg, sc->governor_step >= 1 ? 5u
-                                                                    : afmf_framegen_max_levels(sc->fg));
+            afmf_framegen_set_levels(sc->fg, sc->governor_step >= 1
+                                                 ? 5u
+                                                 : afmf_framegen_max_levels(sc->fg));
         AFMF_INFO("swapchain %p: governor step %u (generated frame ready %.0f%% into the frame): %s",
                   (void *)sc->handle, sc->governor_step, 100.0 * ratio,
-                  sc->governor_step == 0   ? "every frame, full search"
+                  sc->governor_step == 0 ? "every frame, full search"
                   : sc->governor_step == 1 ? "every frame, five search levels"
                   : sc->governor_step == 2 ? "one companion in two"
-                                           : "one companion in three");
+                  : "one companion in three");
     }
     /* Step 2 and 3 thin the companions out; the reduced frames still enter the history. The
      * frame's own ordinal decides, not the present counter, which the application's thread has
      * moved on by the frames still queued. */
     uint64_t every = sc->governor_step >= 2 ? sc->governor_step : 1;
-    if (ordinal % every != 0) {
+    if (ordinal % every != 0)
+    {
         sc->reduced_frames++;
         return false;
     }
@@ -133,7 +156,7 @@ bool afmf_sc_governor_allows(struct afmf_swapchain *sc, double last_delay_ms, ui
 
 /* Acquires the spare when there is none, waiting at most `timeout` (0 from the presentation
  * thread: it must not hold the swapchain lock). Caller holds the lock. */
-void afmf_sc_spare_refill(struct afmf_device *dev, struct afmf_swapchain *sc, uint64_t timeout)
+void afmf_sc_spare_refill(struct afmf_device* dev, struct afmf_swapchain* sc, uint64_t timeout)
 {
     if (sc->spare_valid)
         return;
@@ -147,7 +170,7 @@ void afmf_sc_spare_refill(struct afmf_device *dev, struct afmf_swapchain *sc, ui
  * the spare's state need the swapchain lock: the fence wait runs without it, so the presentation
  * thread keeps presenting meanwhile. The thread only refills once `spare_valid` drops, so the
  * fence is reset before that, and never raced. */
-bool afmf_sc_spare_take(struct afmf_device *dev, struct afmf_swapchain *sc, uint32_t *image)
+bool afmf_sc_spare_take(struct afmf_device* dev, struct afmf_swapchain* sc, uint32_t* image)
 {
     /* AFMF_ACQUIRE_TIMEOUT_US bounds the whole wait for a released image: the acquire, in
      * slices so the presentation thread keeps its turn (its presents are what free images),
@@ -155,7 +178,8 @@ bool afmf_sc_spare_take(struct afmf_device *dev, struct afmf_swapchain *sc, uint
     uint64_t left = afmf_config_get()->acquire_timeout_ns;
     bool valid;
     uint32_t spare;
-    for (;;) {
+    for (;;)
+    {
         uint64_t slice = left > AFMF_ACQUIRE_SLICE_NS ? AFMF_ACQUIRE_SLICE_NS : left;
         wsi_take(sc);
         afmf_sc_spare_refill(dev, sc, slice);

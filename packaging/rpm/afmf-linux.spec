@@ -3,7 +3,7 @@
 %global layer_dir %{_datadir}/vulkan/implicit_layer.d
 
 Name:           afmf-linux
-Version:        1.3.1
+Version:        1.3.2
 Release:        1%{?dist}
 Summary:        AMD Fluid Motion Frames for Linux: Vulkan frame generation layer
 License:        MIT
@@ -42,6 +42,11 @@ DXVK and vkd3d-proton titles under Proton. Dormant until AFMF_ENABLE=1 is set fo
 %{layer_dir}/afmf-linux.json
 
 %changelog
+* Mon Dec 21 2026 Lain <lain@digitalexperiments.dev> - 1.3.2-1
+- Logs when the fps floor turns companions off or back on, instead of doing it silently
+- Pinned GitHub Actions bumped: harden-runner, upload-artifact, download-artifact,
+  action-gh-release
+
 * Tue Sep 22 2026 Lain <lain@digitalexperiments.dev> - 1.3.1-1
 - No double image on fast camera motion: motion is believed up to 128 pixels between frames,
   and where the two warped samples disagree the blend leans on the current frame's unmoved

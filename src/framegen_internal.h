@@ -129,7 +129,7 @@ struct afmf_framegen {
     VkFormat swapchain_format;
     enum variant variant;
     /* Direct output (AFMF_DIRECT_OUTPUT): the interpolator writes the swapchain image through a
-     * storage view per image, with an interpolate set per (parity, image); `output` is unused. */
+     * storage view per image, with an interpolate set per (parity, image); `outputs` is unused. */
     bool direct;
     enum variant direct_variant;
     uint32_t target_count;        /* swapchain images handed in, for either direct path */
@@ -154,7 +154,8 @@ struct afmf_framegen {
     struct image flow_out;
     struct image scd_histogram, scd_previous_histogram, scd_temp, scd_output;
     struct image color[2];
-    struct image output;
+    struct image outputs[AFMF_MAX_COMPANIONS]; /* one per companion of a frame; none with direct output */
+    uint32_t output_count;
     VkSampler sampler;
 
     VkBuffer cb;
@@ -163,6 +164,7 @@ struct afmf_framegen {
 
     VkDescriptorPool pool;
     VkDescriptorSet sets[2][SET_COUNT]; /* per frame parity */
+    VkDescriptorSet output_sets[2][AFMF_MAX_COMPANIONS]; /* interpolation into outputs[k]; [p][0] is sets[p][SET_INTERPOLATE] */
 
     /* Pre-recorded fixed part of a frame, [slot][parity][companion]; NULL records inline. */
     VkCommandPool secondary_pool;

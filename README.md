@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/serialexperimentslainnnn/afmf-linux/actions/workflows/ci.yml/badge.svg)](https://github.com/serialexperimentslainnnn/afmf-linux/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/serialexperimentslainnnn/afmf-linux?display_name=tag)](https://github.com/serialexperimentslainnnn/afmf-linux/releases/latest)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
 [![Docs](https://img.shields.io/badge/docs-afmf--linux-informational)](https://afmf-linux.digitalexperiments.dev/)
 
 **afmf-linux** is an open-source **frame generation layer for Linux gaming**: the equivalent of
@@ -145,6 +145,7 @@ Windows (search mode, performance mode, fast motion response) where such a setti
 | `AFMF_PERFORMANCE_MODE` | `auto` | `auto`: `performance` from 2560x1440 up, `quality` below. `quality`: optical flow at display resolution (8 px blocks). `performance`: at half resolution (16 px blocks) |
 | `AFMF_SEARCH_MODE` | `auto` | `auto`: 7 pyramid levels at full flow resolution, 5 at half (+-256 px of motion on screen). `standard`: 5 levels. `high`: 7 levels always, motion up to +-512 flow pixels |
 | `AFMF_FAST_MOTION_RESPONSE` | `blend` | What to show where the flow is unreliable: `repeat` the previous frame, or `blend` both |
+| `AFMF_MULTIPLIER` | `2` | Frames on screen per real frame: `2`, `3` or `4` (one, two or three generated frames between two real ones, from one optical flow). Each step adds an interpolation, one swapchain image and a longer hold of the real frame. `auto` is `2` |
 | `AFMF_GAMESCOPE` | unset | `1` when the game runs under Gamescope (Steam Deck, or `gamescope -- <game>`): five extra images instead of two, and the layer passes through in the gamescope process itself |
 | `AFMF_EXTRA_IMAGES` | `2` (`5` with `AFMF_GAMESCOPE=1`) | Swapchain images added beyond what the application asked for (1..8). Fewer means more presents without a companion; more means more memory; some engines abort above 8 images in total (id Tech 8) |
 | `AFMF_ACQUIRE_TIMEOUT_US` | `0` | Longest the layer waits for the companion's image to be released before presenting the real frame alone. The image is requested a frame ahead, so the default never stalls the game |
@@ -215,6 +216,11 @@ desktop compositor, so the default 2 extra leaves most presents without a free i
 companion (31 % generated in a test with gamescope 3.16; all of them with the 5 that
 `AFMF_GAMESCOPE=1` sets). The Steam Deck itself (RDNA2) is untested.
 
+**Can it generate more than one frame per real one?** Yes: `AFMF_MULTIPLIER=3` or `4` puts two
+or three generated frames between two real ones, from the same optical flow. Each costs about
+100 us more GPU at 3440x1440 and holds the real frame back a little longer (two thirds and three
+quarters of a frame instead of half); see [configuration](docs/configuration.md).
+
 **Why is my frame rate not exactly double?** The ceiling is 2x the base the game reaches on Linux
 without the layer (`DISABLE_AFMF=1` to measure it), minus GPU contention when the game already
 saturates the GPU; in FIFO at the display's refresh rate there is no room for companions at all.
@@ -236,7 +242,11 @@ A sanitizer build is one option away: `cmake -S . -B build-asan -DAFMF_SANITIZE=
 
 ## Licence and credits
 
-MIT, see `LICENSE`. The optical flow under `shaders/fidelityfx/` is AMD's FidelityFX SDK, vendored
-unmodified under its MIT licence; `shaders/fidelityfx/NOTICE.md` records the exact tag and commit.
+Copyright (C) 2026 Lain. afmf-linux is free software under the **GNU General Public License,
+version 3 only** (GPL-3.0-only), see `LICENSE`: you may redistribute and modify it under those
+terms, and it comes with no warranty. **The licence is GPL 3 from version 2.1.0 on; the releases
+up to 1.3.2 were published under MIT and remain under it.** The optical flow under
+`shaders/fidelityfx/` is AMD's FidelityFX SDK, vendored under its own MIT licence
+(`shaders/fidelityfx/LICENSE.txt`); `shaders/fidelityfx/NOTICE.md` records the exact tag and commit.
 "AMD", "Fluid Motion Frames" and "FidelityFX" are trademarks of Advanced Micro Devices, Inc.; this
 project is not affiliated with or endorsed by AMD.

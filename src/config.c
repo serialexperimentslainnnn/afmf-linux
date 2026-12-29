@@ -70,6 +70,13 @@ static void init(void)
     long log_level = AFMF_LOG_ERROR;
     long gamescope = 0;
     bool ok = read_bounded("AFMF_GAMESCOPE", 0, 1, &gamescope);
+    /* Frames on screen per real frame. Every companion beyond the first needs an image of its
+     * own in flight, so the default of extra images below grows with it. `auto` has no display
+     * refresh rate to pick from and stays at 2. */
+    static const struct choice multipliers[] = {{"2", 2}, {"3", 3}, {"4", 4}, {"auto", 0}};
+    long multiplier = 2;
+    ok = read_choice("AFMF_MULTIPLIER", multipliers, 4, &multiplier) && ok;
+    long max_multiplier = multiplier == 0 ? 2 : multiplier;
     /* Measured with vkcube on a 165 Hz Wayland desktop: a free image only comes back once the
      * compositor releases one, about one refresh period after a present. Two extra images make
      * one available by the next present; one extra was not enough. Gamescope keeps more images
@@ -77,7 +84,7 @@ static void init(void)
      * most, with 5 all of them, and 3 + 5 stays within the 8 some engines accept. The companion's
      * image is acquired a frame ahead (swapchain.c, spare_*), so no wait is needed in the present
      * hook: the timeout only bounds the wait for a spare's release, and 0 means never stall. */
-    long extra_images = gamescope != 0 ? 5 : 2;
+    long extra_images = (gamescope != 0 ? 5 : 2) + (max_multiplier - 2);
     long acquire_timeout_us = 0;
     long interpolate = 1;
     /* ADLX search mode: standard keeps the search to 5 pyramid levels (+-128 px), high uses all 7
@@ -170,6 +177,8 @@ static void init(void)
     g_config.present_mode = (enum afmf_present_mode)present_mode;
     g_config.governor = governor != 0;
     g_config.min_fps = (uint32_t)min_fps;
+    g_config.multiplier = (uint32_t)max_multiplier;
+    g_config.multiplier_auto = multiplier == 0;
     g_config.static_block_sad = (uint32_t)static_block_sad;
     g_config.direct_output = direct_output != 0;
     g_config.hud_detect = hud_detect != 0;

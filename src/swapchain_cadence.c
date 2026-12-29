@@ -72,11 +72,12 @@ uint64_t afmf_sc_update_cadence(struct afmf_device* dev, struct afmf_swapchain* 
     return ordinal;
 }
 
-/* Whether this present gets a companion, after the governor has looked at how late the last
+/* How many companions this present gets, after the governor has looked at how late the last
  * generated frame was ready and at the real frame rate. Called with job_lock held. */
-bool afmf_sc_governor_allows(struct afmf_swapchain* sc, double last_delay_ms, uint64_t ordinal)
+uint32_t afmf_sc_governor_companions(struct afmf_swapchain* sc, double last_delay_ms, uint64_t ordinal)
 {
     const struct afmf_config* cfg = afmf_config_get();
+    uint32_t drops = sc->companions - 1u; /* steps that take one generated frame away each */
     double frame_ms = sc->frame_ms_ema;
     if (cfg->min_fps > 0 && frame_ms > 0.0)
     {
@@ -103,18 +104,18 @@ bool afmf_sc_governor_allows(struct afmf_swapchain* sc, double last_delay_ms, ui
         if (sc->under_floor)
         {
             sc->reduced_frames++;
-            return false;
+            return 0;
         }
     }
     if (!cfg->governor || frame_ms <= 0.0)
-        return true;
+        return sc->companions;
 
     double ratio = last_delay_ms / frame_ms;
     uint32_t before = sc->governor_step;
     if (ratio > AFMF_GOVERNOR_LATE)
     {
         sc->early_streak = 0;
-        if (++sc->late_streak >= AFMF_GOVERNOR_LATE_FRAMES && sc->governor_step < AFMF_GOVERNOR_STEPS)
+        if (++sc->late_streak >= AFMF_GOVERNOR_LATE_FRAMES && sc->governor_step < AFMF_GOVERNOR_STEPS + drops)
         {
             sc->governor_step++;
             sc->late_streak = 0;
@@ -129,78 +130,98 @@ bool afmf_sc_governor_allows(struct afmf_swapchain* sc, double last_delay_ms, ui
             sc->early_streak = 0;
         }
     }
-    if (sc->governor_step != before)
+    /* After the search levels a frame loses its generated frames one at a time down to one;
+     * the last two steps thin the companions out, and the reduced frames still enter the
+     * history. The frame's own ordinal decides, not the present counter, which the
+     * application's thread has moved on by the frames still queued. */
+    uint32_t step = sc->governor_step;
+    uint32_t dropped = step < 2 ? 0 : step - 1u < drops ? step - 1u : drops;
+    uint64_t every = step > drops + 1u ? step - drops : 1;
+    if (step != before)
     {
         if (sc->fg != NULL)
-            afmf_framegen_set_levels(sc->fg, sc->governor_step >= 1
-                                                 ? 5u
-                                                 : afmf_framegen_max_levels(sc->fg));
-        AFMF_INFO("swapchain %p: governor step %u (generated frame ready %.0f%% into the frame): %s",
-                  (void *)sc->handle, sc->governor_step, 100.0 * ratio,
-                  sc->governor_step == 0 ? "every frame, full search"
-                  : sc->governor_step == 1 ? "every frame, five search levels"
-                  : sc->governor_step == 2 ? "one companion in two"
-                  : "one companion in three");
+            afmf_framegen_set_levels(sc->fg, step >= 1 ? 5u : afmf_framegen_max_levels(sc->fg));
+        AFMF_INFO("swapchain %p: governor step %u (generated frame ready %.0f%% into the frame): "
+                  "%u generated on one frame in %" PRIu64 ", %s search",
+                  (void *)sc->handle, step, 100.0 * ratio, sc->companions - dropped, every,
+                  step == 0 ? "full" : "five-level");
     }
-    /* Step 2 and 3 thin the companions out; the reduced frames still enter the history. The
-     * frame's own ordinal decides, not the present counter, which the application's thread has
-     * moved on by the frames still queued. */
-    uint64_t every = sc->governor_step >= 2 ? sc->governor_step : 1;
     if (ordinal % every != 0)
     {
         sc->reduced_frames++;
-        return false;
+        return 0;
     }
-    return true;
+    return sc->companions - dropped;
 }
 
-/* Acquires the spare when there is none, waiting at most `timeout` (0 from the presentation
- * thread: it must not hold the swapchain lock). Caller holds the lock. */
+/* Acquires the spares that are missing, waiting at most `timeout` for the first of them (0 from
+ * the presentation thread: it must not hold the swapchain lock). Caller holds the lock. */
 void afmf_sc_spare_refill(struct afmf_device* dev, struct afmf_swapchain* sc, uint64_t timeout)
 {
-    if (sc->spare_valid)
-        return;
-    VkResult res = dev->fns.acquire_next_image(dev->handle, sc->handle, timeout, VK_NULL_HANDLE,
-                                               sc->spare_fence, &sc->spare_image);
-    sc->spare_valid = res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR;
+    while (sc->spare_count < sc->companions)
+    {
+        uint32_t k = sc->spare_count;
+        VkResult res = dev->fns.acquire_next_image(dev->handle, sc->handle, timeout, VK_NULL_HANDLE,
+                                                   sc->spare_fences[k], &sc->spare_images[k]);
+        if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR)
+            return;
+        sc->spare_count++;
+        timeout = 0;
+    }
 }
 
-/* Hands out the spare for this frame's companion once the presentation engine has released it;
- * false leaves it for the next frame (or means there was none to be had). Only the acquire and
- * the spare's state need the swapchain lock: the fence wait runs without it, so the presentation
- * thread keeps presenting meanwhile. The thread only refills once `spare_valid` drops, so the
- * fence is reset before that, and never raced. */
-bool afmf_sc_spare_take(struct afmf_device* dev, struct afmf_swapchain* sc, uint32_t* image)
+/* Hands out up to `want` spares for this frame's companions once the presentation engine has
+ * released them, and returns how many; the rest stay for the next frame. Only the acquires and
+ * the spares' state need the swapchain lock: the fence wait runs without it, so the presentation
+ * thread keeps presenting meanwhile. A refill only uses the fences past `spare_count`, and the
+ * ones taken here sit before it until they are reset and moved there, so none is ever raced. */
+uint32_t afmf_sc_spare_take(struct afmf_device* dev, struct afmf_swapchain* sc, uint32_t want,
+                            uint32_t* images)
 {
-    /* AFMF_ACQUIRE_TIMEOUT_US bounds the whole wait for a released image: the acquire, in
+    /* AFMF_ACQUIRE_TIMEOUT_US bounds the whole wait for released images: the acquires, in
      * slices so the presentation thread keeps its turn (its presents are what free images),
-     * then the release fence. */
+     * then the release fences. */
     uint64_t left = afmf_config_get()->acquire_timeout_ns;
-    bool valid;
-    uint32_t spare;
+    VkFence fences[AFMF_MAX_COMPANIONS];
+    uint32_t count;
     for (;;)
     {
         uint64_t slice = left > AFMF_ACQUIRE_SLICE_NS ? AFMF_ACQUIRE_SLICE_NS : left;
         wsi_take(sc);
         afmf_sc_spare_refill(dev, sc, slice);
-        valid = sc->spare_valid;
-        spare = sc->spare_image;
+        count = sc->spare_count < want ? sc->spare_count : want;
+        memcpy(images, sc->spare_images, count * sizeof *images);
+        memcpy(fences, sc->spare_fences, count * sizeof *fences);
         wsi_give(sc);
         left -= slice;
-        if (valid || left == 0)
+        if (count == want || left == 0)
             break;
     }
-    if (!valid)
-        return false;
-    /* The release fence gets at least a slice even when the acquire spent the whole budget:
-     * the image is there, and a companion is worth a millisecond of the work thread. */
+    if (count == 0)
+        return 0;
+    /* The release fences get at least a slice even when the acquires spent the whole budget:
+     * the images are there, and a companion is worth a millisecond of the work thread. Past
+     * it, the frame takes the ones released so far, in order. */
     uint64_t fence_wait = left > AFMF_ACQUIRE_SLICE_NS ? left : AFMF_ACQUIRE_SLICE_NS;
-    if (dev->fns.wait_for_fences(dev->handle, 1, &sc->spare_fence, VK_TRUE, fence_wait) != VK_SUCCESS)
-        return false;
-    (void)dev->fns.reset_fences(dev->handle, 1, &sc->spare_fence);
+    if (dev->fns.wait_for_fences(dev->handle, count, fences, VK_TRUE, fence_wait) != VK_SUCCESS)
+    {
+        uint32_t released = 0;
+        while (released < count &&
+               dev->fns.wait_for_fences(dev->handle, 1, &fences[released], VK_TRUE, 0) == VK_SUCCESS)
+            released++;
+        count = released;
+        if (count == 0)
+            return 0;
+    }
+    (void)dev->fns.reset_fences(dev->handle, count, fences);
     wsi_take(sc);
-    sc->spare_valid = false;
+    for (uint32_t k = 0; k + count < sc->companions; k++)
+    {
+        sc->spare_images[k] = sc->spare_images[k + count];
+        sc->spare_fences[k] = sc->spare_fences[k + count];
+    }
+    memcpy(sc->spare_fences + sc->companions - count, fences, count * sizeof *fences);
+    sc->spare_count -= count;
     wsi_give(sc);
-    *image = spare;
-    return true;
+    return count;
 }

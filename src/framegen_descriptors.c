@@ -8,6 +8,9 @@ static VkResult sets_allocate(struct afmf_device *dev, struct afmf_framegen *fg,
                               const struct afmf_framegen_pipelines *pl, uint32_t direct_sets,
                               uint32_t ingest_sets)
 {
+    VkDescriptorSetLayout output_layouts[AFMF_MAX_COMPANIONS];
+    for (uint32_t k = 0; k < AFMF_MAX_COMPANIONS; k++)
+        output_layouts[k] = pl->set_layouts[PASS_INTERPOLATE];
     VkDescriptorSetLayout layouts[SET_COUNT];
     layouts[SET_PREPARE] = pl->set_layouts[PASS_PREPARE_LUMA];
     layouts[SET_PYRAMID] = pl->set_layouts[PASS_PYRAMID];
@@ -33,6 +36,14 @@ static VkResult sets_allocate(struct afmf_device *dev, struct afmf_framegen *fg,
         res = dev->fns.allocate_descriptor_sets(dev->handle, &alloc, fg->sets[p]);
         if (res != VK_SUCCESS)
             return res;
+        fg->output_sets[p][0] = fg->sets[p][SET_INTERPOLATE];
+        if (fg->output_count > 1) {
+            alloc.descriptorSetCount = fg->output_count - 1u;
+            alloc.pSetLayouts = output_layouts;
+            res = dev->fns.allocate_descriptor_sets(dev->handle, &alloc, &fg->output_sets[p][1]);
+            if (res != VK_SUCCESS)
+                return res;
+        }
     }
     if (fg->direct) {
         VkDescriptorSetLayout interpolate_layouts[AFMF_MAX_IMAGES];
@@ -144,14 +155,14 @@ static void sets_write(struct afmf_device *dev, struct afmf_framegen *fg, uint32
         writer_end(&w);
     }
 
-    for (uint32_t j = 0; j < (fg->direct ? fg->target_count : 1u); j++) {
+    for (uint32_t j = 0; j < (fg->direct ? fg->target_count : fg->output_count); j++) {
         writer_begin(&w, dev, fg->direct ? fg->direct_sets[p * fg->target_count + j]
-                                         : fg->sets[p][SET_INTERPOLATE]);
+                                         : fg->output_sets[p][j]);
         writer_image(&w, 0, COMBINED, fg->color[q].view, fg->sampler);
         writer_image(&w, 1, COMBINED, fg->color[p].view, fg->sampler);
         writer_image(&w, 2, SAMPLED, fg->flow_out.view, VK_NULL_HANDLE);
         writer_image(&w, 3, STORAGE, fg->scd_output.view, VK_NULL_HANDLE);
-        writer_image(&w, 4, STORAGE, fg->direct ? fg->target_views[j] : fg->output.view,
+        writer_image(&w, 4, STORAGE, fg->direct ? fg->target_views[j] : fg->outputs[j].view,
                      VK_NULL_HANDLE);
         writer_end(&w);
     }
@@ -178,15 +189,17 @@ VkResult afmf_framegen_descriptor_sets_create(struct afmf_device *dev, struct af
 
     uint32_t direct_sets = fg->direct ? 2u * fg->target_count : 0u; /* one interpolate set each */
     uint32_t ingest_sets = fg->ingest_direct ? 2u * fg->target_count : 0u;
+    /* Interpolate sets beyond the one in `sets`: the direct ones, or one per further output. */
+    uint32_t more = direct_sets + (fg->output_count > 1 ? 2u * (fg->output_count - 1u) : 0u);
     VkDescriptorPoolSize sizes[] = {
-        {SAMPLED, 2 * 42 + direct_sets + ingest_sets},
-        {STORAGE, 2 * 49 + 2 * direct_sets + 2 * ingest_sets},
-        {COMBINED, 2 * 3 + 2 * direct_sets},
+        {SAMPLED, 2 * 42 + more + ingest_sets},
+        {STORAGE, 2 * 49 + 2 * more + 2 * ingest_sets},
+        {COMBINED, 2 * 3 + 2 * more},
         {UBO, 2 * 25},
     };
     VkDescriptorPoolCreateInfo pool = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-        .maxSets = 2 * SET_COUNT + direct_sets + ingest_sets,
+        .maxSets = 2 * SET_COUNT + more + ingest_sets,
         .poolSizeCount = (uint32_t)(sizeof sizes / sizeof sizes[0]),
         .pPoolSizes = sizes,
     };

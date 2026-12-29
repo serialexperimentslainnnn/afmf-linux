@@ -81,7 +81,8 @@ void afmf_framegen_destroy(struct afmf_device *dev, struct afmf_framegen *fg)
         dev->fns.free_memory(dev->handle, fg->cb_memory, NULL);
     if (fg->sampler != VK_NULL_HANDLE)
         dev->fns.destroy_sampler(dev->handle, fg->sampler, NULL);
-    afmf_framegen_image_destroy(dev, &fg->output);
+    for (uint32_t k = 0; k < AFMF_MAX_COMPANIONS; k++)
+        afmf_framegen_image_destroy(dev, &fg->outputs[k]);
     afmf_framegen_image_destroy(dev, &fg->color_half);
     for (uint32_t p = 0; p < 2; p++) {
         afmf_framegen_image_destroy(dev, &fg->color[p]);
@@ -136,7 +137,8 @@ static const char *blocker_for(struct afmf_device *dev, struct afmf_framegen *fg
 struct afmf_framegen *afmf_framegen_create(struct afmf_device *dev, VkFormat swapchain_format,
                                            VkExtent2D extent, uint32_t slots,
                                            const VkImage *images, uint32_t image_count,
-                                           bool direct_output, bool direct_ingest)
+                                           uint32_t companions, bool direct_output,
+                                           bool direct_ingest)
 {
     struct afmf_framegen *fg = calloc(1, sizeof *fg);
     if (fg == NULL)
@@ -151,6 +153,7 @@ struct afmf_framegen *afmf_framegen_create(struct afmf_device *dev, VkFormat swa
     fg->ingest_variant = afmf_framegen_ingest_variant_for(dev, swapchain_format);
     fg->ingest_direct = have_images && direct_ingest && fg->ingest_variant != VARIANT_COUNT;
     fg->target_count = fg->direct || fg->ingest_direct ? image_count : 0;
+    fg->output_count = fg->direct ? 0u : companions < AFMF_MAX_COMPANIONS ? companions : AFMF_MAX_COMPANIONS;
 
     /* Performance mode: the block search, 85 % of the cost, runs on a half-size frame; blocks
      * become 16 pixels on screen. Auto picks it from 1440p up, where the search dominates. */

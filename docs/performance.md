@@ -43,6 +43,23 @@ luma at the flow's size in the same pass, so half resolution costs no copy and n
 compute queue of the layer's own (or the game's last compute queue when the game took them all,
 as vkd3d-proton does), so it competes for the GPU but never sits in the game's queue.
 
+### More than one generated frame
+
+`AFMF_MULTIPLIER=3` and `4` put two and three generated frames between two real ones. The
+optical flow is computed once per real frame; every further generated frame adds its own
+interpolation and output copy, about 100 &micro;s. The same pan, the three values measured one
+after another (GPU per real frame):
+
+| `AFMF_MULTIPLIER` | Interpolation | Output copy | Total |
+|---|---|---|---|
+| `2` | 158-175 &micro;s | 83-85 &micro;s | 738-771 &micro;s |
+| `3` | 225-236 &micro;s | 135 &micro;s | 842-855 &micro;s |
+| `4` | 286-299 &micro;s | 181-215 &micro;s | 959-1,004 &micro;s |
+
+The real frame is held back two thirds of a frame at `3` and three quarters at `4` instead of
+half, and each step needs one more swapchain image. In MAILBOX the presents above the display's
+refresh rate are dropped, so the higher values pay off where the real frame rate is low.
+
 Host, on the game's thread, per present: **11 &micro;s under the validation layer** in the
 headless test: the hook only consumes the game's semaphores and queues the frame. The slot's
 fence, the spare image, recording and the submission (150-200 &micro;s together) run on the
@@ -55,6 +72,7 @@ layer's work thread, the two presents and the pacing hold on its presentation th
 | The detector's divergence overlapping the coarsest search | that search returns early on a cut, so a group reading the verdict while it was being written split at its next barrier and hung Intel GPUs; the pass runs in front of the search |
 | Refining a nearly matching prediction over +-4 (64 candidates, one per lane) instead of searching +-8 | the coarse levels' vectors came out a pixel off, the fine levels stopped skipping their search, and the search went from 274 to 706 &micro;s |
 | A second compute queue | see below: the layer's frame is over before the next one arrives |
+| Spinning through the end of the pacing hold (the SDK's hybrid spin lock pacing) | the timed wait wakes 54 &micro;s late on average and 63 &micro;s at worst over 200 holds of 4 ms: a constant offset with 9 &micro;s of jitter, not worth a core spinning next to the game |
 | wave32 compute | no gain |
 | Native SAD instructions | unreachable from GLSL |
 | Direct output as the default | it needs storage usage on the game's swapchain images, which can cost the game more than the 44-59 &micro;s copy it saves; it stays opt-in (`AFMF_DIRECT_OUTPUT=1`) |
@@ -62,9 +80,9 @@ layer's work thread, the two presents and the pacing hold on its presentation th
 ## Threads and queues
 
 The game's thread only consumes its semaphores with an empty submission and queues the frame.
-A work thread waits the slot's fence, takes the companion's image, records and submits; a
-presentation thread presents the generated frame, holds the real one back half a frame and
-presents it, then acquires the next spare. The pipelines compile on a fourth thread from device
+A work thread waits the slot's fence, takes the companions' images, records and submits; a
+presentation thread presents the generated frames and then the real one, an even share of the
+frame apart (half a frame with one generated frame), then acquires the next spares. The pipelines compile on a fourth thread from device
 creation. On the GPU, everything runs on one compute queue of the layer's own: within a frame
 the passes form a dependency chain (ingest, pyramid, search level by level, filter, scale,
 interpolation), and only the scene change detector's histogram is independent, so it runs alongside the
@@ -75,7 +93,7 @@ dispatches, and that is what the table above measures.
 
 Two things learned from the screenshots' games that are worth more than a number: id Tech 8
 (DOOM) aborts if a swapchain has more than 8 images, so `AFMF_EXTRA_IMAGES` above 5 kills it
-(the default, 2, is fine); and `RADV_PERFTEST=rtcps`, which gives Cyberpunk +40 % in ray tracing,
+(the default, 2, is fine, and so are the 3 and 4 that `AFMF_MULTIPLIER=3` and `4` ask for); and `RADV_PERFTEST=rtcps`, which gives Cyberpunk +40 % in ray tracing,
 makes RADV crash while compiling DOOM's ray tracing pipelines. Both are per-game choices, not
 defaults.
 
@@ -110,7 +128,7 @@ the game's upscaler and frame generation inside the process, does not work toget
 afmf-linux either. Two things generating frames on the same swapchain cannot both be right about
 which present is which: run one or the other.
 
-The rule that decides what you will see: the ceiling is **2&times; the base**, minus GPU
+The rule that decides what you will see: the ceiling is **the base times `AFMF_MULTIPLIER`** (2&times; by default), minus GPU
 contention when the game already saturates the GPU. A fixed cost of ~0.7 ms per frame weighs more
 the higher the base is.
 

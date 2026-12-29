@@ -1,8 +1,9 @@
 // afmf-linux: frame interpolation from colour + FidelityFX optical flow.
 //
 // For every output pixel y the block motion v (prev = cur + v, in pixels) says where the content
-// at y sits in each real frame at the midpoint: cur(y - v/2) and prev(y + v/2). Both are fetched
-// with bilinear filtering and averaged. When the scene change detector fired, or the motion is
+// at y sits in each real frame at the phase t the frame is made for (0 the previous frame, 1 the
+// current one; 1/2 with one generated frame per real one): cur(y - (1 - t) v) and prev(y + t v).
+// Both are fetched with bilinear filtering and mixed by t. When the scene change detector fired, or the motion is
 // beyond what the flow can track, the pixel falls back to the configured fast-motion response:
 // repeat the previous frame or blend the two without motion.
 //
@@ -43,6 +44,7 @@ layout(push_constant) uniform Params {
     float max_motion;    // |v| above which the flow is not trusted, in output pixels
     float flow_scale;    // output pixels per flow-resolution pixel (1 or 2)
     float hud_threshold; // a pixel equal in both frames within this, on a moving block, is HUD: kept as is (0 = off)
+    float phase;         // where the frame sits between the two real ones: 0 previous, 1 current
 } p;
 
 const int SCD_SCENE_CHANGE_SLOT = 0;
@@ -99,25 +101,27 @@ void main()
         }
     }
     if (trusted) {
-        vec2 half_v = 0.5 * v;
-        vec4 from_cur = texture(u_cur, (y - half_v) * inv_size);
-        vec4 from_prev = texture(u_prev, (y + half_v) * inv_size);
+        vec4 from_cur = texture(u_cur, (y - (1.0 - p.phase) * v) * inv_size);
+        vec4 from_prev = texture(u_prev, (y + p.phase * v) * inv_size);
         // The two warps agree where the vector is right and the content exists in both
         // frames; where they disagree (a wrong vector, a silhouette whose blocks carry the
         // background's motion, a background uncovered from behind a passing object) averaging
         // them draws both, a double image, and either warp alone drags the wrong side across
-        // the edge. The blend then leans on the current frame's own pixel, unmoved: an object
-        // the camera follows stays whole, and a background a fraction out of place is sharp.
+        // the edge. The blend then leans on the nearer real frame's own pixel, unmoved (the
+        // current one at the midpoint): an object the camera follows stays whole, and a
+        // background a fraction out of place is sharp.
         // Measured relative to the local level so HDR values are judged the same way.
         vec3 diff = abs(from_cur.rgb - from_prev.rgb);
         float level = 0.5 * (dot(from_cur.rgb, vec3(1.0 / 3.0)) + dot(from_prev.rgb, vec3(1.0 / 3.0)));
         float disagreement = max(diff.r, max(diff.g, diff.b)) / (level + 0.05);
         float unmoved = smoothstep(0.15, 0.6, disagreement);
-        colour = 0.5 * (from_cur + from_prev);
-        if (unmoved > 0.0) /* exactly zero wherever the warps agree, which is nearly everywhere */
-            colour = mix(colour, texelFetch(u_cur, pix, 0), unmoved);
+        colour = mix(from_prev, from_cur, p.phase);
+        if (unmoved > 0.0) { /* exactly zero wherever the warps agree, which is nearly everywhere */
+            vec4 nearest = p.phase < 0.5 ? texelFetch(u_prev, pix, 0) : texelFetch(u_cur, pix, 0);
+            colour = mix(colour, nearest, unmoved);
+        }
     } else if (p.fallback == 1) {
-        colour = 0.5 * (texture(u_cur, y * inv_size) + texture(u_prev, y * inv_size));
+        colour = mix(texture(u_prev, y * inv_size), texture(u_cur, y * inv_size), p.phase);
     } else {
         colour = texture(u_prev, y * inv_size);
     }

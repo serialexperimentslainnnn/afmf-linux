@@ -59,8 +59,18 @@ static void count_square_flow(const char *dir, uint32_t n, unsigned w, unsigned 
     (void)fclose(in);
 }
 
+/* Where the dumped frame sits between real frames n-1 and n: it is the first of the
+ * AFMF_MULTIPLIER - 1 generated ones, so halfway unless the test asked for more. */
+static double dumped_phase(void)
+{
+    const char *multiplier = getenv("AFMF_MULTIPLIER");
+    long m = multiplier != NULL ? strtol(multiplier, NULL, 10) : 2;
+    return 1.0 / (double)(m >= 2 && m <= 4 ? m : 2);
+}
+
 /* Reads the layer's dump of generated frame `n` (between real frames n-1 and n) and checks that
- * the square's centroid sits halfway between where those two frames drew it. */
+ * the square's centroid sits at the dumped frame's share of the way between where those two
+ * frames drew it. */
 bool check_dump(const char *dir, uint32_t n)
 {
     char path[512];
@@ -91,12 +101,18 @@ bool check_dump(const char *dir, uint32_t n)
         return false;
     }
     double cx = sum_x / (double)bright, cy = sum_y / (double)bright;
-    double expected_x = ((double)square_x(n - 1) + (double)square_x(n)) / 2.0 + SQUARE_SIZE / 2.0;
+    double phase = dumped_phase();
+    double from = (double)square_x(n - 1), to = (double)square_x(n);
+    double expected_x = from + phase * (to - from) + SQUARE_SIZE / 2.0;
     double expected_y = SQUARE_Y + SQUARE_SIZE / 2.0;
     /* Centroid of pixel indices sits half a pixel left/up of the geometric centre. */
     expected_x -= 0.5;
     expected_y -= 0.5;
-    bool placed = cx > expected_x - 2.0 && cx < expected_x + 2.0 && cy > expected_y - 2.0 &&
+    /* Off the midpoint the phases are a pixel or two apart, so the window is narrower; what is
+     * left of it is the square's edges, which lean on the nearer real frame and pull the
+     * centroid about a pixel towards it. */
+    double slack = phase == 0.5 ? 2.0 : 1.5;
+    bool placed = cx > expected_x - slack && cx < expected_x + slack && cy > expected_y - 2.0 &&
                   cy < expected_y + 2.0;
     /* The centroid and the count cannot tell a warp from a plain blend of the two frames (a
      * zero flow): their overlap has the same centre. The flow itself can: the square moved

@@ -1,7 +1,7 @@
-/* Frame generation: one frame into the primary command buffer. The fixed part (flow and
- * interpolation) is recorded once into a secondary command buffer per (slot, parity, companion)
- * and executed from here, which keeps only what changes per frame: the copies from and to the
- * swapchain images, and the dump. */
+/* Frame generation: one frame into the primary command buffer. The fixed part (the flow) is
+ * recorded once into a secondary command buffer per (slot, parity, companion) and executed from
+ * here, which keeps only what changes per frame: the copy from the swapchain image, one
+ * interpolation per generated frame, the copies into their images, and the dump. */
 
 #include "framegen_internal.h"
 
@@ -50,7 +50,7 @@ static void execute_flow(struct afmf_device *dev, struct afmf_framegen *fg, VkCo
     dev->fns.cmd_execute_commands(cmd, 1, &sec->cmd);
 }
 
-/* The generated frame, the flow and the luma into the readback buffer, in the order
+/* The first generated frame, the flow and the luma into the readback buffer, in the order
  * afmf_framegen_dump_write reads them back. */
 static void record_dump(struct afmf_device *dev, struct afmf_framegen *fg, VkCommandBuffer cmd,
                         uint32_t p, VkImage target)
@@ -84,7 +84,7 @@ static void record_dump(struct afmf_device *dev, struct afmf_framegen *fg, VkCom
     luma_prev_region.bufferOffset += (VkDeviceSize)fg->luma_size[0].width * fg->luma_size[0].height;
     if (fg->direct)
         afmf_sync(dev, cmd); /* the copy reads what the dispatch just wrote */
-    dev->fns.cmd_copy_image_to_buffer(cmd, fg->direct ? target : fg->output.image,
+    dev->fns.cmd_copy_image_to_buffer(cmd, fg->direct ? target : fg->outputs[0].image,
                                       VK_IMAGE_LAYOUT_GENERAL, fg->dump_buffer, 1, &regions[0]);
     dev->fns.cmd_copy_image_to_buffer(cmd, fg->flow_out.image, VK_IMAGE_LAYOUT_GENERAL,
                                       fg->dump_buffer, 1, &regions[1]);
@@ -101,22 +101,26 @@ static void record_dump(struct afmf_device *dev, struct afmf_framegen *fg, VkCom
 }
 
 void afmf_framegen_record(struct afmf_device *dev, struct afmf_framegen *fg, VkCommandBuffer cmd,
-                          uint32_t slot, VkImage current, uint32_t current_index, VkImage target,
-                          uint32_t target_index)
+                          uint32_t slot, VkImage current, uint32_t current_index,
+                          const VkImage *targets, const uint32_t *target_indices, uint32_t count)
 {
     const struct afmf_framegen_pipelines *pl = dev->framegen_pipelines;
     uint32_t levels = fg->levels;
     uint32_t p = fg->frame_index & 1u;
     uint32_t w = fg->of_extent.width, h = fg->of_extent.height; /* optical flow dimensions */
-    bool companion = target != VK_NULL_HANDLE;
+    bool companion = count > 0;
 
-    /* The direct paths keep one view per swapchain image: an index past them is a broken
-     * caller, not a case to fall back from (the copy fallback would leave the luma unwritten,
-     * or copy from an output image that direct output never creates). */
-    if ((fg->ingest_direct && current_index >= fg->target_count) ||
-        (fg->direct && companion && target_index >= fg->target_count)) {
-        AFMF_ERR("frame %u / target %u outside the %u swapchain images: nothing recorded",
-                 current_index, target_index, fg->target_count);
+    /* The direct paths keep one view per swapchain image and the copy path one output per
+     * companion: an index or a count past them is a broken caller, not a case to fall back
+     * from (the copy fallback would leave the luma unwritten, or copy from an output image that
+     * direct output never creates). */
+    bool inside = !fg->ingest_direct || current_index < fg->target_count;
+    for (uint32_t k = 0; fg->direct && k < count; k++)
+        inside = inside && target_indices[k] < fg->target_count;
+    if (!inside || (!fg->direct && count > fg->output_count)) {
+        AFMF_ERR("frame %u or one of its %u targets outside the %u swapchain images and %u "
+                 "outputs: nothing recorded",
+                 current_index, count, fg->target_count, fg->output_count);
         return;
     }
 
@@ -166,25 +170,29 @@ void afmf_framegen_record(struct afmf_device *dev, struct afmf_framegen *fg, VkC
     }
     afmf_framegen_profiler_mark(dev, fg, cmd, slot, STAGE_INGEST);
 
-    /* 2. Optical flow and interpolation: the pre-recorded part. */
+    /* 2. Optical flow: the pre-recorded part. */
     execute_flow(dev, fg, cmd, slot, p, levels, companion);
 
-    /* 3. The frame in between, into the target: written by the interpolator itself (direct
-     *    output, target in GENERAL) or copied from fg->output (target in TRANSFER_DST). */
-    if (companion) {
-        if (fg->direct) {
-            afmf_framegen_record_interpolate(dev, fg, cmd, slot,
-                                             fg->direct_sets[p * fg->target_count + target_index],
-                                             fg->direct_variant);
-        } else {
-            afmf_sync(dev, cmd); /* the copy engine reads what the dispatch wrote */
-            afmf_framegen_copy_whole(dev, cmd, fg->output.image, VK_IMAGE_LAYOUT_GENERAL, target,
-                                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, fg->extent);
-            afmf_framegen_profiler_mark(dev, fg, cmd, slot, STAGE_OUTPUT);
-        }
-        if (afmf_framegen_dump_pending(fg))
-            record_dump(dev, fg, cmd, p, target);
+    /* 3. The frames in between, each at its share of the way and into its target: written by
+     *    the interpolator itself (direct output, target in GENERAL) or copied from its output
+     *    (target in TRANSFER_DST). They read the same frames and flow and write different
+     *    images, so only the last one is followed by a barrier. */
+    for (uint32_t k = 0; k < count; k++) {
+        VkDescriptorSet set = fg->direct ? fg->direct_sets[p * fg->target_count + target_indices[k]]
+                                         : fg->output_sets[p][k];
+        afmf_framegen_record_interpolate(dev, fg, cmd, slot, set,
+                                         fg->direct ? fg->direct_variant : fg->variant,
+                                         (float)(k + 1u) / (float)(count + 1u), k + 1u == count);
     }
+    if (companion && !fg->direct) {
+        afmf_sync(dev, cmd); /* the copy engine reads what the dispatches wrote */
+        for (uint32_t k = 0; k < count; k++)
+            afmf_framegen_copy_whole(dev, cmd, fg->outputs[k].image, VK_IMAGE_LAYOUT_GENERAL,
+                                     targets[k], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, fg->extent);
+        afmf_framegen_profiler_mark(dev, fg, cmd, slot, STAGE_OUTPUT);
+    }
+    if (companion && afmf_framegen_dump_pending(fg))
+        record_dump(dev, fg, cmd, p, targets[0]);
 
     fg->frame_index++;
 }

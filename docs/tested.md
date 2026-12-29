@@ -38,10 +38,11 @@ is vendor-specific except the tuning; a report from any of these is welcome.
 ## What the artifacts are
 
 The layer works from the colour buffer alone: no depth, no motion vectors, no HUD mask from the
-game. Every pixel of a generated frame is the average of the two real frames warped halfway
-along the block's motion. Where the two warped samples disagree (a wrong vector, the silhouette
+game. Every pixel of a generated frame is a mix of the two real frames warped along the block's
+motion to where the frame sits between them: halfway with one generated frame, at each third or
+quarter with `AFMF_MULTIPLIER=3` and `4`. Where the two warped samples disagree (a wrong vector, the silhouette
 of an object the camera follows against a fast background, a background uncovered from behind a
-passing object, which only one frame holds) the pixel leans on the current frame's own unmoved
+passing object, which only one frame holds) the pixel leans on the nearer real frame's own unmoved
 value instead of drawing both, so a double edge is the exception rather than the rule. A pixel
 that is identical in both frames while its block moves is a static overlay (HUD, crosshair,
 subtitles) and is kept as it is (`AFMF_HUD_DETECT`). Motion beyond 128 pixels between frames, and

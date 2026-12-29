@@ -6,6 +6,13 @@ All notable changes to afmf-linux are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- `AFMF_MULTIPLIER=2|3|4`: two or three generated frames between two real ones instead of one.
+  The optical flow runs once per real frame; each further generated frame costs its
+  interpolation and one more swapchain image, and the presents of a frame go out an even share
+  of it apart. The governor takes the extra generated frames away one at a time before it
+  thins the companions out.
+
 ## [1.3.2] - 2026-12-21
 
 ### Changed

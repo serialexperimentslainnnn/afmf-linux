@@ -72,6 +72,7 @@ layer's work thread, the two presents and the pacing hold on its presentation th
 | The detector's divergence overlapping the coarsest search | that search returns early on a cut, so a group reading the verdict while it was being written split at its next barrier and hung Intel GPUs; the pass runs in front of the search |
 | Refining a nearly matching prediction over +-4 (64 candidates, one per lane) instead of searching +-8 | the coarse levels' vectors came out a pixel off, the fine levels stopped skipping their search, and the search went from 274 to 706 &micro;s |
 | A second compute queue | see below: the layer's frame is over before the next one arrives |
+| Spinning through the end of the pacing hold (the SDK's hybrid spin lock pacing) | the timed wait wakes 54 &micro;s late on average and 63 &micro;s at worst over 200 holds of 4 ms: a constant offset with 9 &micro;s of jitter, not worth a core spinning next to the game |
 | wave32 compute | no gain |
 | Native SAD instructions | unreachable from GLSL |
 | Direct output as the default | it needs storage usage on the game's swapchain images, which can cost the game more than the 44-59 &micro;s copy it saves; it stays opt-in (`AFMF_DIRECT_OUTPUT=1`) |

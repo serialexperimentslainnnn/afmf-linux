@@ -1,5 +1,5 @@
-/* The presentation thread: the generated frame at once, the real one after the pacing hold,
- * then the next spare. Under Proton each vkQueuePresentKHR measured 170-400 us of host time on
+/* The presentation thread: the generated frames and then the real one, a pacing hold apart,
+ * then the next spares. Under Proton each vkQueuePresentKHR measured 170-400 us of host time on
  * the application's thread; both presents run here instead. */
 
 #include "swapchain_internal.h"
@@ -113,47 +113,56 @@ void *afmf_sc_presenter_main(void *arg)
         struct afmf_present_job job = sc->jobs[sc->job_head];
         bool draining = sc->presenter_stop;
 
+        /* The generated frames first, each followed by a hold so every present of the frame
+         * gets its share of the interval. A generated frame cannot show before its GPU work is
+         * done, and under contention that is milliseconds after the present call: the holds
+         * count from there, capped at one frame after arrival so a starved GPU does not pile
+         * latency on. A stop request (teardown) cuts the waits short. */
         VkResult first = VK_SUCCESS;
-        if (job.generate) {
+        uint64_t late_ns = 0;
+        for (uint32_t k = 0; k < job.companion_count; k++) {
+            uint32_t image = job.companion_images[k];
             pthread_mutex_unlock(&sc->job_lock);
-            first = present_one(dev, sc, job.companion_image, sc->sem_generated[job.companion_image],
-                                &job, false);
-            /* Hold the real frame back so the generated one gets its half of the interval. The
-             * generated frame cannot show before its GPU work is done, and under contention that
-             * is milliseconds after the present call: the half frame counts from there, capped at
-             * one frame after arrival so a starved GPU does not pile latency on. A stop request
-             * (teardown) cuts the wait short. */
-            struct timespec until = job.arrival;
-            if (job.hold_ns > 0 && !draining) {
-                (void)dev->fns.wait_for_fences(dev->handle, 1, &job.done, VK_TRUE, 2 * job.hold_ns);
+            VkResult res = present_one(dev, sc, image, sc->sem_generated[image], &job, false);
+            if (res < 0 ? first >= 0 : first == VK_SUCCESS)
+                first = res;
+            double delay_ms = 0.0;
+            bool paced = job.hold_ns > 0 && !draining;
+            if (paced && k == 0) {
+                (void)dev->fns.wait_for_fences(dev->handle, 1, &job.done, VK_TRUE,
+                                               (job.companion_count + 1u) * job.hold_ns);
                 struct timespec ready;
                 (void)clock_gettime(CLOCK_MONOTONIC, &ready);
-                double delay_ms = elapsed_ms(&job.arrival, &ready);
+                delay_ms = elapsed_ms(&job.arrival, &ready);
                 if (delay_ms < 0.0)
                     delay_ms = 0.0;
-                uint64_t delay_ns = (uint64_t)(delay_ms * 1e6);
-                uint64_t hold = job.hold_ns + (delay_ns < job.hold_ns ? delay_ns : job.hold_ns);
-                timespec_add_ns(&until, hold);
-                pthread_mutex_lock(&sc->job_lock);
+                late_ns = (uint64_t)(delay_ms * 1e6);
+                if (late_ns > job.hold_ns)
+                    late_ns = job.hold_ns;
+            }
+            pthread_mutex_lock(&sc->job_lock);
+            if (!paced)
+                continue;
+            if (k == 0) {
                 sc->gpu_delay_ms += delay_ms;
                 sc->last_delay_ms = delay_ms;
-                sc->hold_ms += (double)hold / 1e6;
-                /* The next real frame arriving ends the hold: past that point it only piles
-                 * latency and images up (after a hitch the frame time EMA overstates the
-                 * frame for a while). The hook broadcasts job_cond when it queues. */
-                while (!sc->presenter_stop && sc->job_count < 2 &&
-                       pthread_cond_timedwait(&sc->job_cond, &sc->job_lock, &until) != ETIMEDOUT)
-                    ;
-            } else {
-                pthread_mutex_lock(&sc->job_lock);
+                sc->hold_ms += (double)(late_ns + job.companion_count * job.hold_ns) / 1e6;
             }
+            /* The next real frame arriving ends the hold: past that point it only piles
+             * latency and images up (after a hitch the frame time EMA overstates the frame
+             * for a while). The hook broadcasts job_cond when it queues. */
+            struct timespec until = job.arrival;
+            timespec_add_ns(&until, late_ns + (k + 1u) * job.hold_ns);
+            while (!sc->presenter_stop && sc->job_count < 2 &&
+                   pthread_cond_timedwait(&sc->job_cond, &sc->job_lock, &until) != ETIMEDOUT)
+                ;
         }
         pthread_mutex_unlock(&sc->job_lock);
         VkResult second = present_one(dev, sc, job.real_image,
                                       job.real_unwaited ? VK_NULL_HANDLE : sc->sem_real[job.real_image],
                                       &job, true);
 
-        /* Line up the next companion's image while the application renders. */
+        /* Line up the next companions' images while the application renders. */
         struct timespec r0, r1;
         (void)clock_gettime(CLOCK_MONOTONIC, &r0);
         wsi_take(sc);

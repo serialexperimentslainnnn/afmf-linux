@@ -45,8 +45,8 @@ void afmf_framegen_initialize(struct afmf_device *dev, struct afmf_framegen *fg,
         }
     }
     to_general(dev, cmd, fg->flow_out.image);
-    if (fg->output.image != VK_NULL_HANDLE) /* absent with direct output */
-        to_general(dev, cmd, fg->output.image);
+    for (uint32_t k = 0; k < fg->output_count; k++) /* none with direct output */
+        to_general(dev, cmd, fg->outputs[k].image);
     to_general(dev, cmd, fg->scd_histogram.image);
     to_general(dev, cmd, fg->scd_previous_histogram.image);
     to_general(dev, cmd, fg->scd_temp.image);
@@ -118,10 +118,12 @@ uint32_t afmf_framegen_max_levels(const struct afmf_framegen *fg)
     return fg->max_levels;
 }
 
-/* Records the interpolated frame with `set` (which names the output image). */
+/* Records the frame at `phase` between the previous real frame (0) and the current one (1) with
+ * `set` (which names the output image). `barrier` false lets the next interpolation of the same
+ * frame overlap this one: they read the same inputs and write different images. */
 void afmf_framegen_record_interpolate(struct afmf_device *dev, struct afmf_framegen *fg,
                                       VkCommandBuffer cmd, uint32_t slot, VkDescriptorSet set,
-                                      enum variant variant)
+                                      enum variant variant, float phase, bool barrier)
 {
     const struct afmf_framegen_pipelines *pl = dev->framegen_pipelines;
     uint32_t out_w = fg->extent.width, out_h = fg->extent.height;
@@ -133,18 +135,18 @@ void afmf_framegen_record_interpolate(struct afmf_device *dev, struct afmf_frame
         .flow_scale = (float)fg->flow_scale,
         /* One 8-bit level: HUD text is drawn after anti-aliasing and repeats exactly. */
         .hud_threshold = afmf_config_get()->hud_detect ? 1.0f / 255.0f : 0.0f,
+        .phase = phase,
     };
     dev->fns.cmd_push_constants(cmd, pl->layouts[PASS_INTERPOLATE], VK_SHADER_STAGE_COMPUTE_BIT, 0,
                                 (uint32_t)sizeof push, &push);
-    afmf_dispatch(dev, cmd, pl->interpolate[variant], pl->layouts[PASS_INTERPOLATE], set, NULL, 0,
-                  (out_w + 7) / 8, (out_h + 7) / 8, 1);
+    afmf_dispatch_pass(dev, cmd, pl->interpolate[variant], pl->layouts[PASS_INTERPOLATE], set, NULL,
+                       0, (out_w + 7) / 8, (out_h + 7) / 8, 1, barrier);
     afmf_framegen_profiler_mark(dev, fg, cmd, slot, STAGE_INTERPOLATE);
 }
 
 /* The fixed part of a frame: luma, pyramid, scene change detector, then, with a companion, the
- * coarse-to-fine search and (unless the output is direct, which names the target) the
- * interpolated frame into fg->output. Depends only on the slot (constants region), the parity
- * (descriptor sets), `companion` and `levels`. */
+ * coarse-to-fine search. Depends only on the slot (constants region), the parity (descriptor
+ * sets), `companion` and `levels`; the interpolations, one per companion, follow it per frame. */
 void afmf_framegen_record_flow(struct afmf_device *dev, struct afmf_framegen *fg, VkCommandBuffer cmd,
                                uint32_t slot, uint32_t p, uint32_t levels, bool companion)
 {
@@ -196,8 +198,4 @@ void afmf_framegen_record_flow(struct afmf_device *dev, struct afmf_framegen *fg
             afmf_framegen_profiler_mark(dev, fg, cmd, slot, STAGE_SCALE);
         }
     }
-
-    /* The frame in between, into fg->output. */
-    if (companion && !fg->direct)
-        afmf_framegen_record_interpolate(dev, fg, cmd, slot, fg->sets[p][SET_INTERPOLATE], fg->variant);
 }

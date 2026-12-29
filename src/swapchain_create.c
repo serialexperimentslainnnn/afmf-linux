@@ -3,6 +3,23 @@
 
 #include "swapchain_internal.h"
 
+/* The extra images the swapchain gets and, in `multiplier`, the frames per real frame they leave
+ * room for: one extra image goes with every companion beyond the first, and a surface without
+ * room for them takes fewer of both. Zero when not even one companion fits. */
+static uint32_t extra_images_for(const VkSurfaceCapabilitiesKHR *caps, uint32_t min_images,
+                                 uint32_t *multiplier)
+{
+    uint32_t extra = afmf_config_get()->extra_images;
+    *multiplier = afmf_config_get()->multiplier;
+    while (caps->maxImageCount != 0 && min_images + extra > caps->maxImageCount) {
+        if (*multiplier == 2 || extra == 1)
+            return 0;
+        (*multiplier)--;
+        extra--;
+    }
+    return extra;
+}
+
 /* Why this swapchain cannot host generated frames, or NULL when it can. */
 static const char *generation_blocker(const struct afmf_device *dev,
                                       const VkSwapchainCreateInfoKHR *info,
@@ -22,8 +39,8 @@ static const char *generation_blocker(const struct afmf_device *dev,
         return "shared present mode";
     if ((caps->supportedUsageFlags & copy_usage) != copy_usage)
         return "surface images cannot be copied";
-    if (caps->maxImageCount != 0 &&
-        info->minImageCount + afmf_config_get()->extra_images > caps->maxImageCount)
+    uint32_t multiplier;
+    if (extra_images_for(caps, info->minImageCount, &multiplier) == 0)
         return "no room for the extra images";
     return NULL;
 }
@@ -75,6 +92,7 @@ VkResult afmf_swapchain_create(struct afmf_device *dev, const VkSwapchainCreateI
     bool fifo_to_mailbox = false;
     bool storage_usage = false;
     bool sampled_usage = false;
+    uint32_t multiplier = 2;
     if (blocker == NULL) {
         /* Direct ingest: the layer samples the game's frame straight into its colour ring and
          * luma (one read instead of a copy and a luma pass); needs SAMPLED usage on the images. */
@@ -118,7 +136,12 @@ VkResult afmf_swapchain_create(struct afmf_device *dev, const VkSwapchainCreateI
         patched.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         /* Generated frames are presented from images of the same swapchain; the presentation
          * engine keeps a few queued, so one extra is not enough to find one free at present time. */
-        patched.minImageCount += afmf_config_get()->extra_images;
+        patched.minImageCount += extra_images_for(&caps, info->minImageCount, &multiplier);
+        if (multiplier < afmf_config_get()->multiplier)
+            AFMF_WARN("the surface has no room for the images of AFMF_MULTIPLIER=%u: x%u",
+                      afmf_config_get()->multiplier, multiplier);
+        if (afmf_config_get()->multiplier_auto)
+            AFMF_INFO("AFMF_MULTIPLIER=auto: no display refresh rate to pick from; x2");
         async = share_with_layer_queue(dev, info, &patched, families);
     }
 
@@ -144,6 +167,7 @@ VkResult afmf_swapchain_create(struct afmf_device *dev, const VkSwapchainCreateI
     sc->allowed_mode_count = chain_mode_count;
     sc->min_image_count = info->minImageCount;
     sc->async = async;
+    sc->companions = multiplier - 1u;
     sc->deferred_result = VK_SUCCESS;
     pthread_mutex_init(&sc->wsi_lock, NULL);
     pthread_mutex_init(&sc->wsi_turn, NULL);
@@ -176,10 +200,11 @@ VkResult afmf_swapchain_create(struct afmf_device *dev, const VkSwapchainCreateI
     pthread_mutex_unlock(&dev->lock);
 
     AFMF_INFO("swapchain %p created: %ux%u, format %d, present mode %d (app asked %d), %u images "
-              "(app asked %u), generation %s%s",
+              "(app asked %u), generation %s%s, x%u",
               (void *)sc->handle, sc->extent.width, sc->extent.height, (int)sc->format,
               (int)sc->present_mode, (int)info->presentMode, sc->image_count, sc->min_image_count,
-              sc->gen_enabled ? "on" : "off", sc->async ? " (layer queue)" : "");
+              sc->gen_enabled ? "on" : "off", sc->async ? " (layer queue)" : "",
+              sc->gen_enabled ? sc->companions + 1u : 1u);
     return VK_SUCCESS;
 }
 

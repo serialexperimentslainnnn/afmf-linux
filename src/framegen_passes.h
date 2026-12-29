@@ -36,6 +36,7 @@ struct interpolate_push {
     float max_motion;
     float flow_scale;
     float hud_threshold;
+    float phase;
 };
 
 struct downsample_push {
@@ -53,7 +54,7 @@ struct ingest_push {
 
 /* The GLSL side declares the same members in the same order; a member added on one side only
  * would read the next one's bytes. */
-_Static_assert(sizeof(struct interpolate_push) == 28, "interpolate push constants");
+_Static_assert(sizeof(struct interpolate_push) == 32, "interpolate push constants");
 _Static_assert(sizeof(struct downsample_push) == 16, "downsample push constants");
 _Static_assert(sizeof(struct ingest_push) == 24, "ingest push constants");
 

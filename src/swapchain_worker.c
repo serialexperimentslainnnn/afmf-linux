@@ -25,19 +25,20 @@ VkResult afmf_sc_frame_generate(struct afmf_device *dev, struct afmf_swapchain *
     }
     (void)clock_gettime(CLOCK_MONOTONIC, &t_fence);
 
-    /* The image the generated frame goes into: the spare, if the presentation engine has one
-     * for us; otherwise this frame simply gets no companion, the application never waits. */
-    bool generate = false;
-    uint32_t j = 0;
+    /* The images the generated frames go into: the spares the presentation engine has for us,
+     * as many as the governor allows; with none this frame simply gets no companion, the
+     * application never waits. */
+    uint32_t js[AFMF_MAX_COMPANIONS] = {0};
+    uint32_t count = 0;
     pthread_mutex_lock(&sc->job_lock);
-    bool allowed = afmf_sc_governor_allows(sc, sc->last_delay_ms, job->ordinal);
+    uint32_t allowed = afmf_sc_governor_companions(sc, sc->last_delay_ms, job->ordinal);
     bool have_history = sc->have_history;
     if (!have_history)
         sc->skipped_no_history++;
     pthread_mutex_unlock(&sc->job_lock);
-    if (have_history && allowed) {
-        generate = afmf_sc_spare_take(dev, sc, &j);
-        if (!generate) {
+    if (have_history && allowed > 0) {
+        count = afmf_sc_spare_take(dev, sc, allowed, js);
+        if (count == 0) {
             pthread_mutex_lock(&sc->job_lock);
             sc->skipped_no_image++;
             pthread_mutex_unlock(&sc->job_lock);
@@ -45,13 +46,15 @@ VkResult afmf_sc_frame_generate(struct afmf_device *dev, struct afmf_swapchain *
     }
     (void)clock_gettime(CLOCK_MONOTONIC, &t_acquire);
 
-    VkResult res = afmf_sc_record_frame(dev, sc, slot->cmd, slot_index, i, generate, j);
+    VkResult res = afmf_sc_record_frame(dev, sc, slot->cmd, slot_index, i, js, count);
     (void)clock_gettime(CLOCK_MONOTONIC, &t_record);
     if (res == VK_SUCCESS) {
         VkPipelineStageFlags stages[AFMF_MAX_APP_WAITS];
         for (uint32_t k = 0; k < wait_count; k++)
             stages[k] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-        VkSemaphore signals[2] = {sc->sem_real[i], generate ? sc->sem_generated[j] : VK_NULL_HANDLE};
+        VkSemaphore signals[1 + AFMF_MAX_COMPANIONS] = {sc->sem_real[i]};
+        for (uint32_t k = 0; k < count; k++)
+            signals[1 + k] = sc->sem_generated[js[k]];
         VkSubmitInfo submit = {
             .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
             .waitSemaphoreCount = wait_count,
@@ -59,7 +62,7 @@ VkResult afmf_sc_frame_generate(struct afmf_device *dev, struct afmf_swapchain *
             .pWaitDstStageMask = stages,
             .commandBufferCount = 1,
             .pCommandBuffers = &slot->cmd,
-            .signalSemaphoreCount = generate ? 2u : 1u,
+            .signalSemaphoreCount = 1u + count,
             .pSignalSemaphores = signals,
         };
         if (!threaded)
@@ -81,32 +84,32 @@ VkResult afmf_sc_frame_generate(struct afmf_device *dev, struct afmf_swapchain *
     sc->submit_ms += elapsed_ms(&t_record, &t_submit);
     if (res == VK_SUCCESS) {
         sc->have_history = true;
-        if (generate)
-            sc->generated++;
+        sc->generated += count;
     }
     pthread_mutex_unlock(&sc->job_lock);
     if (res != VK_SUCCESS)
-        return res; /* the image acquired for the generated frame, if any, stays with the engine */
+        return res; /* the images acquired for the generated frames, if any, stay with the engine */
 
     slot->pending = true;
-    job->generate = generate;
-    job->companion_image = j;
+    job->companion_count = count;
+    memcpy(job->companion_images, js, sizeof js);
     job->done = slot->fence;
 
     /* Debug dumps block on the submission; only while AFMF_DUMP_DIR asks for frames. */
     if (sc->fg != NULL)
         afmf_framegen_dump_arm(sc->fg);
-    if (generate && sc->fg != NULL && afmf_framegen_dump_recorded(sc->fg)) {
+    if (count > 0 && sc->fg != NULL && afmf_framegen_dump_recorded(sc->fg)) {
         (void)f->wait_for_fences(dev->handle, 1, &slot->fence, VK_TRUE, UINT64_MAX);
         afmf_framegen_dump_write(dev, sc->fg);
         (void)clock_gettime(CLOCK_MONOTONIC, &job->arrival); /* the pacing and the governor start after the stall */
     }
 
-    if (generate && threaded && afmf_config_get()->pacing) {
+    if (count > 0 && threaded && afmf_config_get()->pacing) {
+        /* The frame's presents an even share of it apart: half a frame with one companion. */
         pthread_mutex_lock(&sc->job_lock);
-        double half_ms = sc->frame_ms_ema / 2.0;
+        double share_ms = sc->frame_ms_ema / (double)(count + 1u);
         pthread_mutex_unlock(&sc->job_lock);
-        uint64_t hold = (uint64_t)(half_ms * 1e6);
+        uint64_t hold = (uint64_t)(share_ms * 1e6);
         /* Never zero with pacing on: two presents in the same instant make MAILBOX drop the
          * generated one, and the frame was made for nothing. */
         job->hold_ns = hold < AFMF_PACING_MIN_NS   ? AFMF_PACING_MIN_NS
@@ -150,7 +153,7 @@ void *afmf_sc_worker_main(void *arg)
             pthread_mutex_lock(&dev->async_lock);
             VkResult passed = dev->fns.queue_submit(dev->async_queue, 1, &pass, VK_NULL_HANDLE);
             pthread_mutex_unlock(&dev->async_lock);
-            work.present.generate = false;
+            work.present.companion_count = 0;
             work.present.real_unwaited = passed != VK_SUCCESS;
             pthread_mutex_lock(&sc->job_lock);
             if (sc->deferred_result >= 0)
@@ -159,7 +162,7 @@ void *afmf_sc_worker_main(void *arg)
             pthread_mutex_unlock(&sc->job_lock);
         }
 
-        /* Hand both presents to the presentation thread. */
+        /* Hand the frame's presents to the presentation thread. */
         pthread_mutex_lock(&sc->job_lock);
         while (sc->job_count == AFMF_MAX_JOBS)
             pthread_cond_wait(&sc->drain_cond, &sc->job_lock);

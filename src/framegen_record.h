@@ -12,7 +12,7 @@ void afmf_framegen_copy_whole(struct afmf_device *dev, VkCommandBuffer cmd, VkIm
                               VkExtent2D extent);
 void afmf_framegen_record_interpolate(struct afmf_device *dev, struct afmf_framegen *fg,
                                       VkCommandBuffer cmd, uint32_t slot, VkDescriptorSet set,
-                                      enum variant variant);
+                                      enum variant variant, float phase, bool barrier);
 void afmf_framegen_record_flow(struct afmf_device *dev, struct afmf_framegen *fg, VkCommandBuffer cmd,
                                uint32_t slot, uint32_t p, uint32_t levels, bool companion);
 

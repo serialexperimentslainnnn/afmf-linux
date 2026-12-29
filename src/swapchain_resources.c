@@ -85,13 +85,19 @@ VkResult afmf_sc_gen_init(struct afmf_device *dev, struct afmf_swapchain *sc)
         if (res != VK_SUCCESS)
             return res;
     }
-    res = dev->fns.create_fence(dev->handle, &fence, NULL, &sc->spare_fence);
-    if (res != VK_SUCCESS)
-        return res;
+    for (uint32_t k = 0; k < sc->companions; k++) {
+        res = dev->fns.create_fence(dev->handle, &fence, NULL, &sc->spare_fences[k]);
+        if (res != VK_SUCCESS)
+            return res;
+    }
     if (afmf_config_get()->interpolate)
         sc->fg = afmf_framegen_create(dev, sc->format, sc->extent, sc->image_count, sc->images,
-                                      sc->image_count, sc->storage_usage, sc->sampled_usage);
-    return sc->fg != NULL ? VK_SUCCESS : create_history(dev, sc);
+                                      sc->image_count, sc->companions, sc->storage_usage,
+                                      sc->sampled_usage);
+    if (sc->fg != NULL)
+        return VK_SUCCESS;
+    sc->companions = 1; /* repeated frames: a second copy of the same frame adds nothing */
+    return create_history(dev, sc);
 }
 
 /* The command pool needs the presenting queue's family, only known at the first present. */
@@ -159,16 +165,18 @@ void afmf_sc_gen_teardown(struct afmf_device *dev, struct afmf_swapchain *sc)
                 f->destroy_fence(dev->handle, slot->fence, NULL);
         }
     }
-    if (sc->spare_fence != VK_NULL_HANDLE) {
+    for (uint32_t k = 0; k < AFMF_MAX_COMPANIONS; k++) {
+        if (sc->spare_fences[k] == VK_NULL_HANDLE)
+            continue;
         /* A spare never presented still has its release pending; bounded, a compositor that never
          * answers must not hang the application's teardown. */
-        if (sc->spare_valid &&
-            f->wait_for_fences(dev->handle, 1, &sc->spare_fence, VK_TRUE, 1000000000ull) != VK_SUCCESS)
+        if (k < sc->spare_count &&
+            f->wait_for_fences(dev->handle, 1, &sc->spare_fences[k], VK_TRUE, 1000000000ull) != VK_SUCCESS)
             AFMF_WARN("swapchain %p: spare image never released", (void *)sc->handle);
-        f->destroy_fence(dev->handle, sc->spare_fence, NULL);
-        sc->spare_fence = VK_NULL_HANDLE;
-        sc->spare_valid = false;
+        f->destroy_fence(dev->handle, sc->spare_fences[k], NULL);
+        sc->spare_fences[k] = VK_NULL_HANDLE;
     }
+    sc->spare_count = 0;
     if (sc->pool != VK_NULL_HANDLE)
         f->destroy_command_pool(dev->handle, sc->pool, NULL); /* frees the command buffers */
     afmf_framegen_destroy(dev, sc->fg);

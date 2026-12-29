@@ -32,7 +32,8 @@
 #define AFMF_PACING_MAX_NS 40000000ull /* half a frame down to 12.5 fps; AFMF_MIN_FPS=0 allows it */
 /* Governor: the generated frame ready later than this fraction of the frame time, this many
  * frames in a row, steps generation down; ready before the lower fraction for this many frames
- * steps it back up. Steps: 0 everything, 1 five search levels, 2 one companion in two, 3 in three.
+ * steps it back up. Steps: 0 everything, 1 five search levels, then one generated frame fewer
+ * per step while a frame has several, then companions on one frame in two, in three.
  * Late means a frame and a half: the fence includes the game's own queue depth, a GPU at 100 %
  * is the normal state of a game, and a companion ready within the frame still lands before the
  * next real one. Half a second of lateness steps down; a quarter of a second within three
@@ -41,21 +42,21 @@
 #define AFMF_GOVERNOR_EARLY 0.75
 #define AFMF_GOVERNOR_LATE_FRAMES 30u
 #define AFMF_GOVERNOR_EARLY_FRAMES 15u
-#define AFMF_GOVERNOR_STEPS 3u
+#define AFMF_GOVERNOR_STEPS 3u /* plus one per companion beyond the first */
 /* Bytes and present modes a copied create chain may need. */
 #define AFMF_CHAIN_BYTES 1024u
 #define AFMF_MAX_PRESENT_MODES 8u
 
-/* One frame handed to the presentation thread: the generated image first, the real one after
- * the pacing delay, each with what the application's pNext chain carried that survives being
+/* One frame handed to the presentation thread: the generated images first, the real one after
+ * the pacing delays, each with what the application's pNext chain carried that survives being
  * copied (present id, per-present mode). */
 struct afmf_present_job {
     uint32_t real_image;
-    uint32_t companion_image;
-    bool generate;
+    uint32_t companion_images[AFMF_MAX_COMPANIONS]; /* in display order */
+    uint32_t companion_count;                       /* 0: this frame goes out alone */
     uint64_t ordinal;         /* this present's number, for the governor's one-in-n cadence */
     struct timespec arrival;
-    uint64_t hold_ns;         /* half a frame: the real frame goes out this long after the generated one is ready */
+    uint64_t hold_ns;         /* an even share of the frame: each present goes out this long after the one before */
     VkFence done;             /* the layer's submission for this frame: signalled once the generated frame is ready */
     bool have_present_id;
     uint64_t present_id;
@@ -124,13 +125,14 @@ struct afmf_swapchain {
     VkDeviceMemory history_memory;
     VkImageLayout history_layout;
     bool have_history;
-    /* The image the next companion goes into. Acquired without waiting, ideally at the end of the
+    /* The images the next companions go into. Acquired without waiting, ideally at the end of the
      * previous present, so the application's thread never waits for the presentation engine: on a
      * FIFO desktop a free image comes back one refresh period after a present, and waiting for it
      * in the hook cost the application that whole period (measured: 5.1-5.9 ms at 165 Hz). */
-    bool spare_valid;
-    uint32_t spare_image;
-    VkFence spare_fence; /* signalled once the presentation engine has released spare_image */
+    uint32_t companions; /* generated frames a real one gets at most: the multiplier minus one */
+    uint32_t spare_count;
+    uint32_t spare_images[AFMF_MAX_COMPANIONS];
+    VkFence spare_fences[AFMF_MAX_COMPANIONS]; /* signalled once the engine has released the image */
 
     uint64_t present_count;
     uint64_t generated;

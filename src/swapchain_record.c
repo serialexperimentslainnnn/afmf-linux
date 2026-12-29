@@ -34,12 +34,12 @@ static void copy_whole(const struct afmf_device *dev, VkCommandBuffer cmd, VkIma
                             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 }
 
-/* Records the companion for image i (frame N+1) into image j, and remembers frame N+1 for next
- * time. With interpolation: the optical flow and the interpolated frame (framegen.c). Without it:
- * a copy of the history image into j. Image i arrives in PRESENT_SRC (the application's
- * obligation) and is handed back in PRESENT_SRC. */
+/* Records the companions for image i (frame N+1) into the `count` images js, and remembers frame
+ * N+1 for next time. With interpolation: the optical flow and the interpolated frames
+ * (framegen.c). Without it: a copy of the history image into each. Image i arrives in
+ * PRESENT_SRC (the application's obligation) and is handed back in PRESENT_SRC. */
 VkResult afmf_sc_record_frame(struct afmf_device *dev, struct afmf_swapchain *sc, VkCommandBuffer cmd,
-                              uint32_t slot, uint32_t i, bool generate, uint32_t j)
+                              uint32_t slot, uint32_t i, const uint32_t *js, uint32_t count)
 {
     VkCommandBufferBeginInfo begin = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -68,20 +68,23 @@ VkResult afmf_sc_record_frame(struct afmf_device *dev, struct afmf_swapchain *sc
         VkPipelineStageFlags reader = ingest ? compute : transfer;
         image_barrier(dev, cmd, sc->images[i], VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, read, 0, read_access,
                       top, reader);
-        if (generate)
-            image_barrier(dev, cmd, sc->images[j], VK_IMAGE_LAYOUT_UNDEFINED, written, 0, write, top,
+        VkImage targets[AFMF_MAX_COMPANIONS];
+        for (uint32_t k = 0; k < count; k++) {
+            targets[k] = sc->images[js[k]];
+            image_barrier(dev, cmd, targets[k], VK_IMAGE_LAYOUT_UNDEFINED, written, 0, write, top,
                           writer);
-        afmf_framegen_record(dev, sc->fg, cmd, slot, sc->images[i], i,
-                             generate ? sc->images[j] : VK_NULL_HANDLE, j);
-        if (generate)
-            image_barrier(dev, cmd, sc->images[j], written, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, write, 0,
+        }
+        afmf_framegen_record(dev, sc->fg, cmd, slot, sc->images[i], i, targets, js, count);
+        for (uint32_t k = 0; k < count; k++)
+            image_barrier(dev, cmd, targets[k], written, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, write, 0,
                           writer, bottom);
         image_barrier(dev, cmd, sc->images[i], read, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, read_access, 0,
                       reader, bottom);
         return dev->fns.end_command_buffer(cmd);
     }
 
-    if (generate) {
+    for (uint32_t k = 0; k < count; k++) {
+        uint32_t j = js[k];
         image_barrier(dev, cmd, sc->images[j], VK_IMAGE_LAYOUT_UNDEFINED,
                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT, top,
                       transfer);

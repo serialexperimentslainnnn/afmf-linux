@@ -108,11 +108,10 @@ VkResult afmf_sc_present_generated(struct afmf_device *dev, struct afmf_swapchai
         afmf_sc_gen_disable(sc, "layer submission failed");
         return afmf_device_queue_present(dev, queue, info);
     }
-    bool generate = job.generate;
-    uint32_t j = job.companion_image;
 
     (void)clock_gettime(CLOCK_MONOTONIC, &t_present);
-    if (generate) {
+    for (uint32_t k = 0; k < job.companion_count; k++) {
+        uint32_t j = job.companion_images[k];
         VkPresentInfoKHR companion = {
             .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
             .waitSemaphoreCount = 1,

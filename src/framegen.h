@@ -17,11 +17,13 @@ bool afmf_framegen_can_write_direct(const struct afmf_device *dev, VkFormat swap
  * format feature; the caller then falls back to repeating frames. `images` are the swapchain's:
  * with `direct_output` (STORAGE usage on them) the interpolator writes into them instead of an
  * internal image copied at record time; with `direct_ingest` (SAMPLED usage) the frame is read
- * from them straight into the colour ring and the luma instead of copied first. */
+ * from them straight into the colour ring and the luma instead of copied first. `companions`
+ * is the most generated frames one real frame gets (1..AFMF_MAX_COMPANIONS). */
 struct afmf_framegen *afmf_framegen_create(struct afmf_device *dev, VkFormat swapchain_format,
                                            VkExtent2D extent, uint32_t slots,
                                            const VkImage *images, uint32_t image_count,
-                                           bool direct_output, bool direct_ingest);
+                                           uint32_t companions, bool direct_output,
+                                           bool direct_ingest);
 
 /* True when the interpolator writes the target itself: the caller hands it in GENERAL layout. */
 bool afmf_framegen_direct(const struct afmf_framegen *fg);
@@ -45,17 +47,18 @@ void afmf_framegen_set_family(struct afmf_device *dev, struct afmf_framegen *fg,
 
 /* Records, into a command buffer on a compute-capable queue:
  *   1. a copy of `current` (a swapchain image in TRANSFER_SRC_OPTIMAL) into the colour ring,
- *   2. the luma pyramid and scene change detector on the new frame, and, when `target` is not
- *      VK_NULL_HANDLE, the block search,
- *   3. when `target` is not VK_NULL_HANDLE (a swapchain image in TRANSFER_DST_OPTIMAL): the
- *      interpolated frame between the previous and the new one, copied into it.
- * Without a target the frame only enters the history (about a fifth of the cost).
+ *   2. the luma pyramid and scene change detector on the new frame, and, with targets, the
+ *      block search,
+ *   3. per target (`count` swapchain images in TRANSFER_DST_OPTIMAL, in display order): an
+ *      interpolated frame between the previous and the new one, at an even share of the way,
+ *      copied into it. The flow is computed once whatever the count.
+ * Without targets the frame only enters the history (about a fifth of the cost).
  * `slot` selects the constants region so `slots` command buffers can be in flight;
- * `current_index` and `target_index` are the images' indices in the swapchain (the direct paths
- * select their views by them). */
+ * `current_index` and `target_indices` are the images' indices in the swapchain (the direct
+ * paths select their views by them). */
 void afmf_framegen_record(struct afmf_device *dev, struct afmf_framegen *fg, VkCommandBuffer cmd,
-                          uint32_t slot, VkImage current, uint32_t current_index, VkImage target,
-                          uint32_t target_index);
+                          uint32_t slot, VkImage current, uint32_t current_index,
+                          const VkImage *targets, const uint32_t *target_indices, uint32_t count);
 
 /* Pyramid levels the search uses from now on, between 5 and what the swapchain was set up with;
  * fewer levels cost less and reach shorter motion. The governor lowers it under GPU contention. */
@@ -64,7 +67,7 @@ uint32_t afmf_framegen_max_levels(const struct afmf_framegen *fg);
 
 /* Debug dumps (AFMF_DUMP_DIR): afmf_framegen_record also copies the generated frame, the flow
  * and the luma into a readback buffer while `afmf_framegen_dump_pending` is true (the first
- * four companions from frame 8 on, after the scene change detector's warm-up);
+ * companion of four frames from frame 8 on, after the scene change detector's warm-up);
  * `afmf_framegen_dump_recorded` says whether the command buffer just recorded did, and once
  * its submission has completed afmf_framegen_dump_write stores <dir>/afmf_generated_<frame>.ppm
  * and <dir>/afmf_flow_<frame>.txt ("vx vy" per block, prev = cur + v). 8-bit variants only. */

@@ -3,6 +3,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* Generated frames one real frame can get: AFMF_MULTIPLIER reaches 1 + this. */
+#define AFMF_MAX_COMPANIONS 3u
+
 enum afmf_performance_mode {
     AFMF_PERFORMANCE_AUTO = 0,    /* half-resolution flow from 2560x1440 upwards */
     AFMF_PERFORMANCE_QUALITY = 1, /* optical flow at display resolution */
@@ -46,6 +49,8 @@ struct afmf_config {
     bool direct_ingest;          /* AFMF_DIRECT_INGEST: sample the game's frame straight into the ring and luma (SAMPLED usage) */
     bool sad_int16;              /* AFMF_SAD_INT16=0: the block search's scalar SAD even where shaderInt16 is available */
     uint32_t min_fps;            /* AFMF_MIN_FPS: no companions below this real frame rate (0 = always) */
+    uint32_t multiplier;         /* AFMF_MULTIPLIER, 2..4: frames on screen per real frame */
+    bool multiplier_auto;        /* AFMF_MULTIPLIER=auto was asked for */
     bool invalid;                /* some variable was set but unparsable; caller reports it */
 };
 

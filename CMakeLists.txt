@@ -299,6 +299,21 @@ set_tests_properties(headless_direct_output PROPERTIES
     FAIL_REGULAR_EXPRESSION "validation error|headless: FAIL|direct output unavailable"
     SKIP_RETURN_CODE 77
 )
+# AFMF_MULTIPLIER: two and three generated frames per real one, all from one optical flow, by
+# copy and written direct. The dumped frame is the first of them, a third or a quarter of the way
+# between the real frames.
+foreach(multiplier 3 4)
+    math(EXPR generated "119 * (${multiplier} - 1)")
+    foreach(direct 0 1)
+        add_test(NAME headless_multi${multiplier}_direct${direct} COMMAND afmf_headless)
+        set_tests_properties(headless_multi${multiplier}_direct${direct} PROPERTIES
+            ENVIRONMENT "VK_ADD_LAYER_PATH=${CMAKE_BINARY_DIR}/layer;AFMF_LOG=3;AFMF_MULTIPLIER=${multiplier};AFMF_DIRECT_OUTPUT=${direct};AFMF_DUMP_DIR=${CMAKE_BINARY_DIR}/Testing/afmf-multi${multiplier}-direct${direct};AFMF_PERFORMANCE_MODE=quality;AFMF_ACQUIRE_TIMEOUT_US=16000;AFMF_TEST_FRAME_MS=4;${AFMF_TEST_LOADER_ENV}"
+            PASS_REGULAR_EXPRESSION "120 presents: ${generated} generated"
+            FAIL_REGULAR_EXPRESSION "validation error|headless: FAIL|no room for the images"
+            SKIP_RETURN_CODE 77
+        )
+    endforeach()
+endforeach()
 # HUD detection: a bar that never moves, drawn over the moving square, must come out whole in the
 # generated frames; with the detection off the square's motion warps it (the negative control:
 # the harness must report the bar broken, or the check is not looking at anything).
@@ -358,6 +373,18 @@ set_tests_properties(headless_cost PROPERTIES
     SKIP_RETURN_CODE 77
     TIMEOUT 120
 )
+# The same gate with two and three generated frames per real one: what each further frame costs
+# on top of the one flow is in the interpolate and output copy lines.
+foreach(multiplier 3 4)
+    add_test(NAME headless_cost_x${multiplier} COMMAND afmf_headless)
+    set_tests_properties(headless_cost_x${multiplier} PROPERTIES
+        ENVIRONMENT "VK_ADD_LAYER_PATH=${CMAKE_BINARY_DIR}/layer;AFMF_LOG=2;AFMF_PROFILE=1;AFMF_MULTIPLIER=${multiplier};AFMF_TEST_PAN=1;AFMF_TEST_EXTENT=3440x1440;AFMF_TEST_FRAMES=400;AFMF_TEST_MAX_MS=32;AFMF_GOVERNOR=0;AFMF_ACQUIRE_TIMEOUT_US=16000;${AFMF_TEST_LOADER_ENV}"
+        PASS_REGULAR_EXPRESSION "presented 400 frames through"
+        FAIL_REGULAR_EXPRESSION "validation error|headless: FAIL"
+        SKIP_RETURN_CODE 77
+        TIMEOUT 120
+    )
+endforeach()
 # Smoothness: a game at 8 ms with a stutter of 40 ms every 25 frames, long enough for two of the
 # layer's cadence lines. No present may lose its companion over a hitch, and the governor, which
 # only reads how late the generated frame was, must be at step 0 in both lines.

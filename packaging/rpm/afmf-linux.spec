@@ -3,7 +3,7 @@
 %global layer_dir %{_datadir}/vulkan/implicit_layer.d
 
 Name:           afmf-linux
-Version:        2.0.0
+Version:        2.1.0
 Release:        1%{?dist}
 Summary:        AMD Fluid Motion Frames for Linux: Vulkan frame generation layer
 License:        GPL-3.0-only AND MIT
@@ -42,7 +42,7 @@ DXVK and vkd3d-proton titles under Proton. Dormant until AFMF_ENABLE=1 is set fo
 %{layer_dir}/afmf-linux.json
 
 %changelog
-* Tue Dec 29 2026 Lain <lain@digitalexperiments.dev> - 2.0.0-1
+* Tue Dec 29 2026 Lain <lain@digitalexperiments.dev> - 2.1.0-1
 - Licence: GPL-3.0-only from this version (the vendored FidelityFX shaders stay MIT); the
   releases up to 1.3.2 remain MIT
 - AFMF_MULTIPLIER=2|3|4: two or three generated frames between two real ones, from one optical

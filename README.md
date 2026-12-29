@@ -244,7 +244,7 @@ A sanitizer build is one option away: `cmake -S . -B build-asan -DAFMF_SANITIZE=
 
 Copyright (C) 2026 Lain. afmf-linux is free software under the **GNU General Public License,
 version 3 only** (GPL-3.0-only), see `LICENSE`: you may redistribute and modify it under those
-terms, and it comes with no warranty. **The licence is GPL 3 from version 2.0.0 on; the releases
+terms, and it comes with no warranty. **The licence is GPL 3 from version 2.1.0 on; the releases
 up to 1.3.2 were published under MIT and remain under it.** The optical flow under
 `shaders/fidelityfx/` is AMD's FidelityFX SDK, vendored under its own MIT licence
 (`shaders/fidelityfx/LICENSE.txt`); `shaders/fidelityfx/NOTICE.md` records the exact tag and commit.

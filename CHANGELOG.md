@@ -6,7 +6,7 @@ All notable changes to afmf-linux are documented here. The format follows
 
 ## [Unreleased]
 
-## [2.0.0] - 2026-12-29
+## [2.1.0] - 2026-12-29
 
 ### Changed
 - **Licence: afmf-linux is GPL-3.0-only from this version** (GNU General Public License,
@@ -286,8 +286,8 @@ First public release.
 - Headless integration test under the Khronos validation layer, vkcube smoke test, sanitizer
   build, GCC `-fanalyzer` and ShellCheck gates.
 
-[Unreleased]: https://github.com/serialexperimentslainnnn/afmf-linux/compare/v2.0.0...HEAD
-[2.0.0]: https://github.com/serialexperimentslainnnn/afmf-linux/releases/tag/v2.0.0
+[Unreleased]: https://github.com/serialexperimentslainnnn/afmf-linux/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/serialexperimentslainnnn/afmf-linux/releases/tag/v2.1.0
 [1.2.0]: https://github.com/serialexperimentslainnnn/afmf-linux/releases/tag/v1.2.0
 [1.1.1]: https://github.com/serialexperimentslainnnn/afmf-linux/releases/tag/v1.1.1
 [1.1.0]: https://github.com/serialexperimentslainnnn/afmf-linux/releases/tag/v1.1.0

@@ -25,7 +25,7 @@ faq:
   - q: Does it work with Gamescope?
     a: Yes, with AFMF_GAMESCOPE=1 next to AFMF_ENABLE=1. Gamescope keeps more swapchain images in flight than a desktop compositor, so with the default 2 extra images most presents find no free image for the companion (31 percent generated in a test with gamescope 3.16 at 165 Hz); AFMF_GAMESCOPE=1 asks for 5, which gave every present one, and keeps the layer passive inside the gamescope process itself. The Steam Deck itself (RDNA2, Gamescope as the session) is untested; reports welcome.
   - q: What licence is it under?
-    a: The GNU General Public License, version 3 only (GPL-3.0-only), from version 2.0.0 on. You may use, redistribute and modify it under those terms; it comes with no warranty. The releases up to 1.3.2 were published under MIT and remain under it. The vendored FidelityFX Optical Flow shaders keep AMD's MIT licence.
+    a: The GNU General Public License, version 3 only (GPL-3.0-only), from version 2.1.0 on. You may use, redistribute and modify it under those terms; it comes with no warranty. The releases up to 1.3.2 were published under MIT and remain under it. The vendored FidelityFX Optical Flow shaders keep AMD's MIT licence.
   - q: Is it safe? It loads into every Vulkan process.
     a: It is mapped into every Vulkan process but does nothing unless AFMF_ENABLE=1 is set. It reads only AFMF_* variables, writes files only when AFMF_DUMP_DIR is set, opens no sockets and spawns nothing. See SECURITY.md.
 ---

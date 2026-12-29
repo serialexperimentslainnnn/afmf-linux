@@ -12,7 +12,7 @@ faq:
   - q: Does it work with Proton and DirectX games?
     a: Yes. DXVK and vkd3d-proton present through Vulkan, which is where the layer sits. It has been measured with DirectX 12 titles under Proton.
   - q: What licence is it under?
-    a: The GNU General Public License, version 3 only (GPL-3.0-only), from version 2.0.0 on. The releases up to 1.3.2 were published under MIT and remain under it. The vendored FidelityFX Optical Flow shaders keep AMD's MIT licence.
+    a: The GNU General Public License, version 3 only (GPL-3.0-only), from version 2.1.0 on. The releases up to 1.3.2 were published under MIT and remain under it. The vendored FidelityFX Optical Flow shaders keep AMD's MIT licence.
   - q: Does it need an AMD GPU?
     a: No. It needs a Vulkan 1.1 driver with subgroup basic, arithmetic and quad operations in compute, 32-bit image atomics and r8ui/rg16i storage images; every Mesa driver has them, and a device without them gets a log line and no generation. Tuned on RDNA4 and verified on RDNA3, both with RADV; a user reports it working on an NVIDIA GTX 1050 Ti. RDNA2 and Intel are untested.
   - q: Is it a kernel module or a Mesa patch?
@@ -58,7 +58,7 @@ It works with **DirectX games under Proton** (DXVK, vkd3d-proton) and native Vul
 
 ```sh
 # Fedora
-sudo dnf install ./afmf-linux-2.0.0-1.fc44.x86_64.rpm
+sudo dnf install ./afmf-linux-2.1.0-1.fc44.x86_64.rpm
 # Steam launch options for the game
 AFMF_ENABLE=1 %command%
 ```

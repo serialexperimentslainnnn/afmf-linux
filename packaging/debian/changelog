@@ -1,4 +1,4 @@
-afmf-linux (2.0.0-1) unstable; urgency=medium
+afmf-linux (2.1.0-1) unstable; urgency=medium
 
   * Changed: the licence is GPL-3.0-only from this version (the vendored FidelityFX shaders
     stay MIT); the releases up to 1.3.2 remain MIT.

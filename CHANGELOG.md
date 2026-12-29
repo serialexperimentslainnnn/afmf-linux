@@ -6,6 +6,13 @@ All notable changes to afmf-linux are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-29
+
+### Changed
+- **Licence: afmf-linux is GPL-3.0-only from this version** (GNU General Public License,
+  version 3 only). The releases up to 1.3.2 were published under MIT and remain under it; the
+  vendored FidelityFX Optical Flow shaders keep AMD's MIT licence.
+
 ### Added
 - `AFMF_MULTIPLIER=2|3|4`: two or three generated frames between two real ones instead of one.
   The optical flow runs once per real frame; each further generated frame costs its
@@ -279,7 +286,8 @@ First public release.
 - Headless integration test under the Khronos validation layer, vkcube smoke test, sanitizer
   build, GCC `-fanalyzer` and ShellCheck gates.
 
-[Unreleased]: https://github.com/serialexperimentslainnnn/afmf-linux/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/serialexperimentslainnnn/afmf-linux/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/serialexperimentslainnnn/afmf-linux/releases/tag/v2.0.0
 [1.2.0]: https://github.com/serialexperimentslainnnn/afmf-linux/releases/tag/v1.2.0
 [1.1.1]: https://github.com/serialexperimentslainnnn/afmf-linux/releases/tag/v1.1.1
 [1.1.0]: https://github.com/serialexperimentslainnnn/afmf-linux/releases/tag/v1.1.0

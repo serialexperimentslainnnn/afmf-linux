@@ -6,7 +6,7 @@ faq:
   - q: Is afmf-linux really AMD Fluid Motion Frames?
     a: It is the same idea built the same way, driver-level frame generation from the colour buffer at present time using AMD's FidelityFX Optical Flow for the motion and an interpolation pass, applied to any game. It is not AMD's code for the interpolation and it is not affiliated with AMD.
   - q: Does it add latency?
-    a: Not noticeably, as with AFMF on Windows. The pacing holds the real frame back by half a frame time so the generated one lands in between, the same thing AMD's implementation does. AFMF_PACING=0 removes the hold at the cost of an uneven cadence.
+    a: Not noticeably, as with AFMF on Windows. The pacing holds the real frame back by half a frame time so the generated one lands in between, the same thing AMD's implementation does. AFMF_MULTIPLIER=3 and 4 hold it longer, two thirds and three quarters of a frame; at 60 real fps that is 8.3, 11.1 and 12.5 ms at 2x, 3x and 4x, plus the wait for the generated frame on the GPU. AFMF_PACING=0 removes the hold at the cost of an uneven cadence.
   - q: Can it generate more than one frame per real one?
     a: Yes. AFMF_MULTIPLIER=3 or 4 puts two or three generated frames between two real ones, all from one optical flow per real frame. Each further frame costs about 100 microseconds of GPU time at 3440x1440 on an RX 9070 XT, one more swapchain image, and a longer hold of the real frame, two thirds and three quarters of a frame instead of half. The default is 2.
   - q: Does it work with Proton and DirectX games?

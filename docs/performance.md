@@ -56,11 +56,46 @@ after another (GPU per real frame):
 | `3` | 225-236 &micro;s | 135 &micro;s | 842-855 &micro;s |
 | `4` | 286-299 &micro;s | 181-215 &micro;s | 959-1,004 &micro;s |
 
-The real frame is held back two thirds of a frame at `3` and three quarters at `4` instead of
-half, and each step needs one more swapchain image. In MAILBOX the presents above the display's
-refresh rate are dropped, so the higher values pay off where the real frame rate is low.
+Each step needs one more swapchain image. In MAILBOX the presents above the display's refresh
+rate are dropped, so the higher values pay off where the real frame rate is low.
 
-Host, on the game's thread, per present: **11 &micro;s under the validation layer** in the
+### Delay of the real frame at 2&times;, 3&times; and 4&times;
+
+The pacing holds the real frame back half a frame at `2`, two thirds at `3` and three quarters at
+`4`. The same pan at 3440&times;1440, 1,000 presents at 60 real fps (16.7 ms per frame), governor
+off:
+
+| `AFMF_MULTIPLIER` | Generated frames | Pacing share of the frame | Pacing share at 60 fps | Measured hold |
+|---|---|---|---|---|
+| `2` | 999 | 1/2 | 8.3 ms | 12.9 ms |
+| `3` | 1,995 | 2/3 | 11.1 ms | 15.8-16.0 ms |
+| `4` | 2,979 | 3/4 | 12.5 ms | 16.7-16.8 ms |
+
+The measured hold is the `pacing hold` of the log: the pacing share plus the wait for the
+generated frame to be ready on the GPU, 4.5-5.1 ms here because the test uploads every frame from
+the host; that wait counts for at most one step of the pacing. The hold ends early when the next
+real frame arrives. The pacing share follows the frame time, so it shrinks as the real frame rate
+rises: at 120 real fps it is 4.2, 5.6 and 6.3 ms. In Monster Hunter Wilds at `2` and 120 real fps
+the whole hold measured 3.7-4.3 ms.
+
+### Multi-frame tests
+
+| Test | What it requires |
+|---|---|
+| `headless_multi3_direct0`, `headless_multi3_direct1` | 238 generated frames from 120 presents, the first of each pair a third of the way |
+| `headless_multi4_direct0`, `headless_multi4_direct1` | 357 generated frames from 120 presents, the first of each three a quarter of the way |
+| `headless_cost`, `headless_cost_x3`, `headless_cost_x4` | the 3440&times;1440 pan at 2&times;, 3&times; and 4&times; under 32 ms per present; prints the GPU stages and the hold |
+
+`direct0` copies the generated frames into the swapchain image and `direct1` writes them there
+directly. All of them run under the Khronos validation layer and need a GPU:
+
+```sh
+ctest --test-dir build -R 'headless_multi|headless_cost' -V
+```
+
+### Host time
+
+On the game's thread, per present: **11 &micro;s under the validation layer** in the
 headless test: the hook only consumes the game's semaphores and queues the frame. The slot's
 fence, the spare image, recording and the submission (150-200 &micro;s together) run on the
 layer's work thread, the two presents and the pacing hold on its presentation thread.

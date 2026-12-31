@@ -6,9 +6,12 @@
 [![Docs](https://img.shields.io/badge/docs-afmf--linux-informational)](https://afmf-linux.digitalexperiments.dev/)
 
 **afmf-linux** is an open-source **frame generation layer for Linux gaming**: the equivalent of
-**AMD Fluid Motion Frames (AFMF)** as a Vulkan implicit layer (`VK_LAYER_AFMF`). It generates one
+**AMD Fluid Motion Frames (AFMF)** as a Vulkan implicit layer (`VK_LAYER_AFMF`). It generates an
 interpolated frame between every two frames a game presents, from the colour buffer alone, so the
-frame rate on screen doubles. No game integration, no kernel module, no Mesa or driver patch: it
+frame rate on screen doubles; `AFMF_MULTIPLIER=3` or `4` puts two or three generated frames between
+two real ones instead, all from one optical flow per real frame (see
+[Multiple generated frames](#multiple-generated-frames)). No game integration, no kernel module, no
+Mesa or driver patch: it
 works with any 64-bit Vulkan application, including **DirectX games under Proton** (DXVK,
 vkd3d-proton) and native Linux titles, on **RADV / AMD RDNA** GPUs and, in principle, any Vulkan
 driver.
@@ -65,7 +68,10 @@ not. Leave the in-game setting as it is on Windows with AFMF.
 3. The present call only hands the frame to a work thread of the layer, which records and
    submits the GPU work, and a presentation thread presents the generated frame at once and the
    real frame half a frame later, so the two land evenly spaced on screen, the same pacing AMD's
-   AFMF uses (`AFMF_PACING=0` turns it off). The GPU work runs on a compute queue of the layer's
+   AFMF uses (`AFMF_PACING=0` turns it off). With `AFMF_MULTIPLIER=3` or `4` the generated frames
+   go out in display order and the real frame is held back two thirds or three quarters of a frame
+   instead of half, so every present of the frame gets an even share of the interval. The GPU
+   work runs on a compute queue of the layer's
    own (or, when the application took every compute queue, as vkd3d-proton does, on the
    application's last one, serialised with its use), so the graphics queue never waits for it,
    and the application's thread is back in the game within tens of microseconds.
@@ -77,9 +83,59 @@ own unmoved value instead of drawing both. Where the flow cannot be trusted at a
 motion beyond 128 px between frames) the pixel falls back to a blend or to the previous frame,
 selectable with `AFMF_FAST_MOTION_RESPONSE`.
 
-The frame counter you will see is `real + generated`: the ceiling is twice the frame rate the game
-reaches on Linux without the layer, minus the GPU time the layer itself needs (about 0.45 ms per
-frame at 3440x1440 on an RX 9070 XT).
+The frame counter you will see is `real + generated`: with the default multiplier the ceiling is
+twice the frame rate the game reaches on Linux without the layer, and `AFMF_MULTIPLIER` times it
+otherwise, minus the GPU time the layer itself needs (about 0.45 ms per frame at 3440x1440 on an
+RX 9070 XT).
+
+## Multiple generated frames
+
+`AFMF_MULTIPLIER` sets the frames on screen per real frame: `2` (the default) is one generated
+frame between two real ones, `3` is two and `4` is three; `auto` is `2`. The optical flow
+(pyramid, scene-change detector, search, filter) runs once per real frame whatever the value;
+every further generated frame costs only its own interpolation, a slightly longer hold of the real
+frame, and one more swapchain image, so the default extra images grow by one per step: 2, 3 and 4
+at `2`, `3` and `4` (5, 6 and 7 under Gamescope).
+
+Each generated frame sits at its own share of the way: with `3`, at 1/3 and 2/3 of the motion
+between the two real frames; with `4`, at 1/4, 1/2 and 3/4. A swapchain image holds exactly one
+of them, so they are all acquired as spares before the frame is worked on; where the surface
+has no room for the images a multiplier needs, the layer logs a warning and uses as many frames
+as fit, down to one companion (or pass-through if not even that fits). In FIFO the presents
+take a refresh slot each, so lower the multiplier or leave `AFMF_PRESENT_MODE=auto` (mailbox);
+the higher values pay off where the real frame rate is low.
+
+With `AFMF_GOVERNOR=1` the first step drops the search to five levels, then the following steps
+take generated frames away one at a time (from three to two to one at `4`, and down); only the
+last two steps thin the companions out, one frame in two and one in three. Under `AFMF_MIN_FPS`
+no companions are made at all.
+
+### Measured: 2x, 3x and 4x
+
+RX 9070 XT, headless test, a textured picture panning across the whole frame at 3440x1440.
+
+**Delay of the real frame**, 1,000 presents at 60 real fps (16.7 ms per frame), governor off:
+
+| `AFMF_MULTIPLIER` | Generated frames | Pacing share of the frame | Pacing share at 60 fps | Measured hold |
+|---|---|---|---|---|
+| `2` | 999 | 1/2 | 8.3 ms | 12.9 ms |
+| `3` | 1,995 | 2/3 | 11.1 ms | 15.8-16.0 ms |
+| `4` | 2,979 | 3/4 | 12.5 ms | 16.7-16.8 ms |
+
+The measured hold is the `pacing hold` of the `AFMF_PROFILE=1` log: the pacing share plus the wait
+for the generated frame to be ready on the GPU, 4.5-5.1 ms here because the test uploads every
+frame from the host; that wait counts for at most one step of the pacing. The hold ends early when
+the next real frame arrives. The pacing share follows the frame time, so it shrinks as the real
+frame rate rises: at 120 real fps it is 4.2, 5.6 and 6.3 ms. In Monster Hunter Wilds at `2` and
+120 real fps the whole hold measured 3.7-4.3 ms.
+
+**GPU time per real frame**, from the [performance](https://afmf-linux.digitalexperiments.dev/performance/) page:
+
+| `AFMF_MULTIPLIER` | Interpolation | Output copy | Total |
+|---|---|---|---|
+| `2` | 158-175 us | 83-85 us | 738-771 us |
+| `3` | 225-236 us | 135 us | 842-855 us |
+| `4` | 286-299 us | 181-215 us | 959-1,004 us |
 
 ## Requirements
 
@@ -147,12 +203,12 @@ Windows (search mode, performance mode, fast motion response) where such a setti
 | `AFMF_FAST_MOTION_RESPONSE` | `blend` | What to show where the flow is unreliable: `repeat` the previous frame, or `blend` both |
 | `AFMF_MULTIPLIER` | `2` | Frames on screen per real frame: `2`, `3` or `4` (one, two or three generated frames between two real ones, from one optical flow). Each step adds an interpolation, one swapchain image and a longer hold of the real frame. `auto` is `2` |
 | `AFMF_GAMESCOPE` | unset | `1` when the game runs under Gamescope (Steam Deck, or `gamescope -- <game>`): five extra images instead of two, and the layer passes through in the gamescope process itself |
-| `AFMF_EXTRA_IMAGES` | `2` (`5` with `AFMF_GAMESCOPE=1`) | Swapchain images added beyond what the application asked for (1..8). Fewer means more presents without a companion; more means more memory; some engines abort above 8 images in total (id Tech 8) |
+| `AFMF_EXTRA_IMAGES` | `2` (`5` with `AFMF_GAMESCOPE=1`), one more per step of `AFMF_MULTIPLIER` above `2` | Swapchain images added beyond what the application asked for (1..8). Fewer means more presents without a companion; more means more memory; some engines abort above 8 images in total (id Tech 8) |
 | `AFMF_ACQUIRE_TIMEOUT_US` | `0` | Longest the layer waits for the companion's image to be released before presenting the real frame alone. The image is requested a frame ahead, so the default never stalls the game |
 | `AFMF_PRESENT_MODE` | `auto` | `auto`: a swapchain the game creates in FIFO (vsync) is created in MAILBOX when the surface offers it, and a per-present switch back to FIFO is rewritten too. In FIFO every present takes a refresh slot and the layer doubles them, so a game above half the refresh rate loses real frames (120 at 165 Hz becomes 82); MAILBOX shows the latest frame and drops the excess. `keep` leaves the game's mode alone |
 | `AFMF_ASYNC` | `1` | `0` runs the work on the application's queue and presents inline (diagnosis) |
 | `AFMF_PACING` | `1` | `0` presents the real frame right behind the generated one instead of half a frame later: uneven cadence, the compositor may drop generated frames |
-| `AFMF_GOVERNOR` | `1` | `1` steps generation down while the GPU is contended (the generated frame ready later than a frame and a half, thirty frames in a row): five search levels first, then one companion in two, then one in three; back up a step after 15 frames ready within three quarters of a frame. Off, every frame gets a companion regardless |
+| `AFMF_GOVERNOR` | `1` | `1` steps generation down while the GPU is contended (the generated frame ready later than a frame and a half, thirty frames in a row): five search levels first, then one generated frame fewer per step while `AFMF_MULTIPLIER` gives a frame several, then one companion in two, then one in three; back up a step after 15 frames ready within three quarters of a frame. Off, every frame gets max companions regardless |
 | `AFMF_MIN_FPS` | `30` | Below this real frame rate no companion is made: doubling 25 fps is not worth its latency. `0` removes the floor |
 | `AFMF_STATIC_BLOCK_SAD` | `128` | A block whose 64 pixels differ from the previous frame's at rest by no more than this (sum of absolute 8-bit luma differences) is static: vector 0, search skipped. `0` searches every block |
 | `AFMF_DIRECT_INGEST` | `1` | The game's frame is read once, straight from its swapchain image, into the layer's colour ring and the flow's luma (the previous release copied it, then computed the luma from the copy). Puts sampled usage on the game's swapchain images; `0` puts the copy back. Not for sRGB swapchains (the copy path stays there) |
@@ -161,7 +217,7 @@ Windows (search mode, performance mode, fast motion response) where such a setti
 | `AFMF_HUD_DETECT` | `1` | A pixel that is the same in both frames (within one 8-bit level) while its block moves is a static overlay (HUD, crosshair, subtitles): it is kept instead of warped. `0` warps everything |
 | `AFMF_INTERPOLATE` | `1` | `0` repeats the previous frame instead of interpolating (debug) |
 | `AFMF_PROFILE` | `0` | `1` logs GPU time per stage every 300 frames and at teardown |
-| `AFMF_DUMP_DIR` | unset | Writes four generated frames (the companions of real frames 8-11, after the flow's warm-up) into that directory as `afmf_generated_<frame>.ppm`, with the block flow as `afmf_flow_<frame>.txt` (`vx vy` per block, `prev = cur + v`) and a log line with the luma and flow statistics. 8-bit formats only |
+| `AFMF_DUMP_DIR` | unset | Writes four generated frames (the first companion of real frames 8-11, after the flow's warm-up) into that directory as `afmf_generated_<frame>.ppm`, with the block flow as `afmf_flow_<frame>.txt` (`vx vy` per block, `prev = cur + v`) and a log line with the luma and flow statistics. 8-bit formats only |
 
 Example, every pixel of the flow at about a quarter more GPU cost per generated frame:
 
@@ -195,7 +251,8 @@ interpolation and it is not affiliated with AMD.
 
 **Does it add latency?** In play it is not noticeable, as with AFMF on Windows: the pacing holds
 the real frame back by half a frame time so the generated one lands in between, which is the same
-thing AMD's implementation does. `AFMF_PACING=0` removes the hold, at the cost of an uneven cadence.
+thing AMD's implementation does. `AFMF_MULTIPLIER=3` and `4` hold it longer, two thirds and three
+quarters of a frame; the [measured delays](#measured-2x-3x-and-4x) are above. `AFMF_PACING=0` removes the hold, at the cost of an uneven cadence.
 
 **Does it work with Proton / DirectX 11 / DirectX 12 games?** Yes: DXVK and vkd3d-proton present
 through Vulkan, which is where the layer sits. It has been measured with vkd3d-proton titles.
@@ -221,9 +278,10 @@ or three generated frames between two real ones, from the same optical flow. Eac
 100 us more GPU at 3440x1440 and holds the real frame back a little longer (two thirds and three
 quarters of a frame instead of half); see [configuration](docs/configuration.md).
 
-**Why is my frame rate not exactly double?** The ceiling is 2x the base the game reaches on Linux
-without the layer (`DISABLE_AFMF=1` to measure it), minus GPU contention when the game already
-saturates the GPU; in FIFO at the display's refresh rate there is no room for companions at all.
+**Why is my frame rate not exactly double?** The ceiling is the multiplier times the base the game
+reaches on Linux without the layer (`DISABLE_AFMF=1` to measure it), minus GPU contention when the
+game already saturates the GPU; in FIFO at the display's refresh rate there is no room for
+companions at all.
 
 ## Tests
 
@@ -235,7 +293,20 @@ ctest --test-dir build --output-on-failure
 under the Khronos validation layer on a headless surface, present 120 frames of a synthetic
 moving square, require 119 generated frames and check that the generated frames show the square
 exactly halfway between the real ones; `headless_gamescope_passive` runs the same binary under
-the name `gamescope` and requires the layer to pass every swapchain through. They need a GPU, so CI only builds, lints and runs the static analyser.
+the name `gamescope` and requires the layer to pass every swapchain through. The
+`headless_multi3_direct0`/`1` and `headless_multi4_direct0`/`1` tests run the same binary with
+`AFMF_MULTIPLIER=3` and `4` (quality mode, by copy and by direct output), require 238 and 357
+generated frames from 120 presents, and check that the first generated frame shows the square a
+third or a quarter of the way. `headless_cost`, `headless_cost_x3` and `headless_cost_x4` pan a
+3440x1440 picture at 2x, 3x and 4x, print the GPU time per stage and the pacing hold, and fail
+over 32 ms per present. They need a GPU, so CI only builds, lints and runs the static analyser.
+
+Only the multi-frame tests, with their logs:
+
+```sh
+ctest --test-dir build -R 'headless_multi|headless_cost' -V
+```
+
 `tests/smoke.sh` opens `vkcube` with the layer enabled implicitly and once more with it disabled.
 
 A sanitizer build is one option away: `cmake -S . -B build-asan -DAFMF_SANITIZE=ON`.
